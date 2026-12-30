@@ -25,9 +25,9 @@
 | 運用の手順 | 委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証 | [skills/delegate_with_fixed_completion_conditions](skills/delegate_with_fixed_completion_conditions/SKILL.md)、[skills/confirm_scope_before_building_structural_change](skills/confirm_scope_before_building_structural_change/SKILL.md)、[skills/check_primary_source_before_stating_cause](skills/check_primary_source_before_stating_cause/SKILL.md)、[skills/budget_shared_quota_for_periodic_jobs](skills/budget_shared_quota_for_periodic_jobs/SKILL.md)、[skills/verify_through_the_consumer_path](skills/verify_through_the_consumer_path/SKILL.md) |
 | 案の出し方 | 思いつきを並べない。効果が測れるか、手間に対して使う場面があるかを添える。良い案が思いつかないならそう言う | [templates/AGENTS.md](templates/AGENTS.md) |
 
-## 同梱しない外部道具
+## 併用を推奨する外部道具
 
-スキルを取り込む前の機械検査は、上流の道具のため同梱していません。併用を推奨します。各自で導入してください。
+スキルを取り込む前の機械検査は、このキットには同梱していません。上流の道具のため、各自で導入してください。
 
 | 対象 | 形 | 置き場所 |
 |---|---|---|
@@ -35,7 +35,7 @@
 | スキルのセキュリティ監査 | 難読化や外部送信などの証拠付き判定とスコア | [thiennhant95/skill-firewall](https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall) |
 | 指示ファイルの走査 | 秘密情報の混入、注入、広すぎる権限の検出（Apache-2.0） | [cachly-dev/agent-rules-audit](https://github.com/cachly-dev/agent-rules-audit) |
 
-使い分けは精査手順（skill-intake-review）の「機械検査」に書いてあります。
+使い分けは[skills/skill-intake-review](skills/skill-intake-review/SKILL.md)の「機械検査」に書いてあります。
 
 ## 新規エージェントへの渡し方
 
@@ -69,7 +69,7 @@ python3 tools/memory-db/mem.py index
 ## 運用
 
 - 作業開始時：入口点検表で分類し、記憶とスキルを場面を表す語で検索し、語と結果、開いたカテゴリファイル名を宣言する
-- スキルを取り込むとき：精査4点を確認し、既存の似たスキルと照合してから置き場所を決める（skill-intake-review）
+- スキルを取り込むとき：精査4点を確認し、既存の似たスキルと照合してから置き場所を決める（[skills/skill-intake-review](skills/skill-intake-review/SKILL.md)）
 - 使ったスキルは使用記録へ残し、使われていないものは置き場所と索引を見直す
 - 毎日定時：記憶の再編と目次の作り直し。空振り記録を見て目次の説明へ言葉を足す
 
