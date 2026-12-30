@@ -29,11 +29,11 @@
 
 スキルを取り込む前の機械検査は、このキットには同梱していません。上流の道具のため、各自で導入してください。
 
-| 対象 | 形 | 取得元 |
+| 対象 | 形 | 置き場所 |
 |---|---|---|
-| 仕様適合と既知パターンの検査 | 取り込み時の最初の機械検査（MIT） | [skillcheck](https://github.com/Anas912847/skillcheck) |
-| セキュリティの深掘り | 難読化や外部送信などの証拠付き判定とスコア | [skill_firewall](https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall) |
-| 指示ファイルと設定ファイルの走査 | 秘密情報の混入、注入、広すぎる権限の検出（Apache-2.0） | [agent_rules_audit](https://github.com/cachly-dev/agent-rules-audit) |
+| スキル取り込みの機械検査 | 仕様適合と既知パターンの最初の検査（MIT） | [Anas912847/skillcheck](https://github.com/Anas912847/skillcheck) |
+| スキルのセキュリティ監査 | 難読化や外部送信などの証拠付き判定とスコア | [thiennhant95/skill-firewall](https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall) |
+| 指示ファイルの走査 | 秘密情報の混入、注入、広すぎる権限の検出（Apache-2.0） | [cachly-dev/agent-rules-audit](https://github.com/cachly-dev/agent-rules-audit) |
 
 使い分けは精査手順（skill-intake-review）の「機械検査」に書いてあります。
 
