@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily memory DB reorg
+
+[Timer]
+# Set your own time and timezone.
+OnCalendar=*-*-* 05:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

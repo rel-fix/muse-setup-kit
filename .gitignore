@@ -1,0 +1,5 @@
+# The memory database and its backups are personal data. Never commit them.
+memory.db
+memory_backup_*.db
+MEMORY_index.md
+__pycache__/

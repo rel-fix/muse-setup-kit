@@ -1,0 +1,7 @@
+[Unit]
+Description=Memory DB daily reorg and backup
+
+[Service]
+Type=oneshot
+# Replace /path/to/muse-setup-kit with where you placed this kit.
+ExecStart=/usr/bin/python3 /path/to/muse-setup-kit/tools/memory-db/daily.py
