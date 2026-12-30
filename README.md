@@ -12,7 +12,7 @@
 
 記憶をデータベースで管理する仕組みは他にもあります。ここでは、常駐文脈を少なく保つ運用の形として、ルールやスキル、委任や定期ジョブの手順と合わせてまとめています。
 
-## 含まれるもの
+## 同梱するもの
 
 | 対象 | 形 | 置き場所 |
 |---|---|---|
@@ -25,9 +25,9 @@
 | 運用の手順 | 委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証 | [skills/delegate_with_fixed_completion_conditions](skills/delegate_with_fixed_completion_conditions/SKILL.md)、[skills/confirm_scope_before_building_structural_change](skills/confirm_scope_before_building_structural_change/SKILL.md)、[skills/check_primary_source_before_stating_cause](skills/check_primary_source_before_stating_cause/SKILL.md)、[skills/budget_shared_quota_for_periodic_jobs](skills/budget_shared_quota_for_periodic_jobs/SKILL.md)、[skills/verify_through_the_consumer_path](skills/verify_through_the_consumer_path/SKILL.md) |
 | 案の出し方 | 思いつきを並べない。効果が測れるか、手間に対して使う場面があるかを添える。良い案が思いつかないならそう言う | [templates/AGENTS.md](templates/AGENTS.md) |
 
-## 併用を推奨する外部道具
+## 同梱しない外部道具
 
-スキルを取り込む前の機械検査は、このキットには同梱していません。上流の道具のため、各自で導入してください。
+スキルを取り込む前の機械検査は、上流の道具のため同梱していません。併用を推奨します。各自で導入してください。
 
 | 対象 | 形 | 置き場所 |
 |---|---|---|
