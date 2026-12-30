@@ -29,9 +29,9 @@
 
 スキルを取り込む前の機械検査は、このキットには同梱していません。上流の道具のため、各自で導入してください。
 
-- skillcheck：仕様適合と既知パターンの最初の検査
-- skill_firewall：セキュリティの深掘りとスコア付き判定
-- agent_rules_audit：指示ファイルと設定ファイルの走査
+- [skillcheck](https://github.com/Anas912847/skillcheck)（MIT）：仕様適合と既知パターンの最初の検査
+- [skill_firewall](https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall)：セキュリティの深掘りとスコア付き判定
+- [agent_rules_audit](https://github.com/cachly-dev/agent-rules-audit)（Apache-2.0）：指示ファイルと設定ファイルの走査
 
 使い分けは精査手順（skill-intake-review）の「機械検査」に書いてあります。
 
