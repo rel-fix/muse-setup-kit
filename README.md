@@ -14,22 +14,32 @@
 
 ## 同梱するもの
 
-- **記憶の持ち場**：本体はSQLite、目次ファイルは検索IDと1行だけ。毎日定時に重複を再編し、空振り記録と使用記録、検索試験で調整する（[sqlite_memory_index](skills/sqlite_memory_index/SKILL.md)、[tools/memory-db](tools/memory-db/mem.py)、[docs/memory-db.md](docs/memory-db.md)）
-- **ルールのカテゴリ分け**：全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。開いたファイル名を宣言する（[templates/AGENTS.md](templates/AGENTS.md)、[templates/agents/category.md](templates/agents/category.md)、[templates/intake_checklist.md](templates/intake_checklist.md)、[check_content_before_recording_permanent_rules](skills/check_content_before_recording_permanent_rules/SKILL.md)）
-- **スキルの置き場所**：場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を宣言する（[templates/skill-library/INDEX.md](templates/skill-library/INDEX.md)）
-- **スキルの取捨選択・統合・分割**：増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する（[skill-intake-review](skills/skill-intake-review/SKILL.md)）
-- **文脈の節約**：作業ごとにチャットを分ける、大きな出力を読まない、担当へ委任する、圧縮の前に引き継ぎメモを残す。その都度提案する（[templates/AGENTS.md](templates/AGENTS.md)）
-- **参照知識の使い方**：置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける（[reference_use](skills/reference_use/SKILL.md)）
-- **運用の手順**：委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証（[delegate_with_fixed_completion_conditions](skills/delegate_with_fixed_completion_conditions/SKILL.md)、[confirm_scope_before_building_structural_change](skills/confirm_scope_before_building_structural_change/SKILL.md)、[check_primary_source_before_stating_cause](skills/check_primary_source_before_stating_cause/SKILL.md)、[budget_shared_quota_for_periodic_jobs](skills/budget_shared_quota_for_periodic_jobs/SKILL.md)、[verify_through_the_consumer_path](skills/verify_through_the_consumer_path/SKILL.md)）
-- **案の出し方**：思いつきを並べない。効果が測れるか、手間に対して使う場面があるかを添える。良い案が思いつかないならそう言う（[templates/AGENTS.md](templates/AGENTS.md)）
+<table>
+<thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
+<tbody>
+<tr><td>記憶の持ち場</td><td>本体はSQLite、目次ファイルは検索IDと1行だけ。毎日定時に重複を再編し、空振り記録と使用記録、検索試験で調整する</td><td>[sqlite_memory_index](skills/sqlite_memory_index/SKILL.md)<br>[tools/memory-db](tools/memory-db/mem.py)<br>[docs/memory-db.md](docs/memory-db.md)</td></tr>
+<tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。開いたファイル名を宣言する</td><td>[templates/AGENTS.md](templates/AGENTS.md)<br>[templates/agents/category.md](templates/agents/category.md)<br>[templates/intake_checklist.md](templates/intake_checklist.md)<br>[check_content_before_recording_permanent_rules](skills/check_content_before_recording_permanent_rules/SKILL.md)</td></tr>
+<tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を宣言する</td><td>[templates/skill-library/INDEX.md](templates/skill-library/INDEX.md)</td></tr>
+<tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td>[skill-intake-review](skills/skill-intake-review/SKILL.md)</td></tr>
+<tr><td>文脈の節約</td><td>作業ごとにチャットを分ける、大きな出力を読まない、担当へ委任する、圧縮の前に引き継ぎメモを残す。その都度提案する</td><td>[templates/AGENTS.md](templates/AGENTS.md)</td></tr>
+<tr><td>参照知識の使い方</td><td>置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける</td><td>[reference_use](skills/reference_use/SKILL.md)</td></tr>
+<tr><td>運用の手順</td><td>委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証</td><td>[delegate_with_fixed_completion_conditions](skills/delegate_with_fixed_completion_conditions/SKILL.md)<br>[confirm_scope_before_building_structural_change](skills/confirm_scope_before_building_structural_change/SKILL.md)<br>[check_primary_source_before_stating_cause](skills/check_primary_source_before_stating_cause/SKILL.md)<br>[budget_shared_quota_for_periodic_jobs](skills/budget_shared_quota_for_periodic_jobs/SKILL.md)<br>[verify_through_the_consumer_path](skills/verify_through_the_consumer_path/SKILL.md)</td></tr>
+<tr><td>案の出し方</td><td>思いつきを並べない。効果が測れるか、手間に対して使う場面があるかを添える。良い案が思いつかないならそう言う</td><td>[templates/AGENTS.md](templates/AGENTS.md)</td></tr>
+</tbody>
+</table>
 
 ## 併用を推奨する外部道具
 
 スキルを取り込む前の機械検査は、このキットには同梱していません。上流の道具のため、各自で導入してください。
 
-- **スキル取り込みの機械検査**：仕様適合と既知パターンの最初の検査（MIT）（[github.com/Anas912847/skillcheck](https://github.com/Anas912847/skillcheck)）
-- **スキルのセキュリティ監査**：難読化や外部送信などの証拠付き判定とスコア（[github.com/thiennhant95/skill-firewall](https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall)）
-- **指示ファイルの走査**：秘密情報の混入、注入、広すぎる権限の検出（Apache-2.0）（[github.com/cachly-dev/agent-rules-audit](https://github.com/cachly-dev/agent-rules-audit)）
+<table>
+<thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
+<tbody>
+<tr><td>スキル取り込みの機械検査</td><td>仕様適合と既知パターンの最初の検査（MIT）</td><td>[github.com/Anas912847/skillcheck](https://github.com/Anas912847/skillcheck)</td></tr>
+<tr><td>スキルのセキュリティ監査</td><td>難読化や外部送信などの証拠付き判定とスコア</td><td>[github.com/thiennhant95/skill-firewall](https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall)</td></tr>
+<tr><td>指示ファイルの走査</td><td>秘密情報の混入、注入、広すぎる権限の検出（Apache-2.0）</td><td>[github.com/cachly-dev/agent-rules-audit](https://github.com/cachly-dev/agent-rules-audit)</td></tr>
+</tbody>
+</table>
 
 使い分けは[skill-intake-review](skills/skill-intake-review/SKILL.md)の「機械検査」に書いてあります。
 
