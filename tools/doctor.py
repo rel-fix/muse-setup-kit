@@ -158,14 +158,19 @@ if evaluation.exists():
                 issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
 
 # Search test: format always; expectations only with a database, read-only.
-for test_tsv in root.rglob("search_test.tsv"):
+test_tsvs = list(root.rglob("search_test.tsv"))
+if memory_dir is not None:
+    extra = memory_dir / "search_test.tsv"
+    if extra.exists() and extra.resolve() not in [t.resolve() for t in test_tsvs]:
+        test_tsvs.append(extra)
+for test_tsv in test_tsvs:
     rows = check_tsv(test_tsv, "query\texpected_id\tnote", 3, date_first=False)
     db = test_tsv.parent / "memory.db"
     if form == "full" and not db.exists():
         continue  # already reported as a missing required file
     if not db.exists():
         if rows:
-            issues.append(f"search_test without database {test_tsv.relative_to(root)}")
+            issues.append(f"search_test without database {test_tsv}")
         continue
     try:
         c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
