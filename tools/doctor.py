@@ -60,7 +60,8 @@ if form in ("partial", "full"):
     agents_text = agents.read_text(errors="replace") if agents.exists() else ""
     m = re.search(r"todoの置き場所[:：]\s*([^\s、<]+)", agents_text)
     if m and m.group(1).endswith("todo.md"):
-        required.append(root / m.group(1))
+        todo_path = pathlib.Path(m.group(1))
+        required.append(todo_path if todo_path.is_absolute() else root / todo_path)
 if form == "full":
     if memory_dir is None:
         issues.append("memory tool folder not recorded in AGENTS.md")
@@ -140,7 +141,7 @@ if evaluation.exists():
     for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
         if line.startswith("|") and "---" not in line and "名前" not in line:
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if len(cells) >= 2 and cells[1] not in ("未取り込み", "取り込み済み", "見送り"):
+            if len(cells) >= 2 and cells[1] not in ("候補", "精査済み", "取り込み済み", "見送り"):
                 issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
 
 # Search test: format always; expectations only with a database, read-only.
