@@ -125,6 +125,9 @@ def add(section, summary, body, deadline=None, source=None,
         valid_from=None, recorded_at=None, status="active"):
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
+    for v in (deadline, valid_from, recorded_at):
+        if v:
+            __import__("datetime").datetime.fromisoformat(v)
     c = conn()
     new_id = _insert(c, section, summary, body, _now(), deadline, source,
                      valid_from, recorded_at, status)
@@ -418,6 +421,9 @@ def index():
 def set_status(i, status, source=None):
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
+    for v in (deadline, valid_from, recorded_at):
+        if v:
+            __import__("datetime").datetime.fromisoformat(v)
     c = conn()
     cur = c.execute("UPDATE memories SET status=?,"
                     "source=COALESCE(?,source),updated=? WHERE id=?",
