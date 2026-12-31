@@ -30,6 +30,18 @@ for form, files in forms.items():
                         capture_output=True, text=True)
     checks.append((f"{form} missing one fails", ng.returncode == 1))
 
+# Broken memory DB with a search-test row must be reported, not pass.
+root = pathlib.Path(tempfile.mkdtemp())
+for f in forms["フル"]:
+    p = root / f
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("- 導入形：フル、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md\n" if f == "AGENTS.md" else "# x\n")
+(root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶\t1\tx\n")
+(root / "memory-db/memory.db").write_bytes(b"not a database")
+broken = subprocess.run([sys.executable, str(doctor), str(root)],
+                        capture_output=True, text=True)
+checks.append(("broken db fails", broken.returncode == 1))
+
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)
 checks.append(("bogus form rejected", bogus.returncode == 2))
