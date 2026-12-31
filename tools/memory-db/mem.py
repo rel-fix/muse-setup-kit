@@ -186,7 +186,7 @@ def supersede(old_id, section, summary, body, valid_from=None):
                          valid_from=start, recorded_at=now)
         c.execute("UPDATE memories SET valid_to=?,"
                   "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
-                  " WHERE id=? AND valid_to IS NULL", (start, start, now, now, old_id))
+                  " WHERE id=? AND (valid_to IS NULL OR valid_to > ?)", (start, start, now, now, old_id, start))
         c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,'supersedes')",
                   (new_id, old_id))
         c.commit()
