@@ -78,7 +78,9 @@ if form in ("partial", "full"):
 if form == "full":
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
     m = re.search(r"書き戻し取り込み配線[:：]\s*([^\s、<]+)", header)
-    if m and m.group(1) != "なし":
+    if not m:
+        issues.append("write-back wiring not recorded in AGENTS.md")
+    elif m.group(1) != "なし":
         wiring = pathlib.Path(m.group(1))
         if not (wiring if wiring.is_absolute() else root / wiring).exists():
             issues.append(f"write-back wiring not found: {m.group(1)}")
