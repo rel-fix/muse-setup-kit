@@ -177,6 +177,23 @@ for test_tsv in root.rglob("search_test.tsv"):
                     f"SELECT m.id FROM memories m WHERE {current}"
                     " AND (m.summary LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\') LIMIT 5",
                     (now, now, like, like)).fetchall()
+            # Fill with character n-gram overlap, like the real search's
+            # similar step, so paraphrase expectations are not false misses.
+            if len(found) < 5:
+                grams = {q[i:i+2] for i in range(len(q)-1)}
+                scored = []
+                for mid, summary, body in c.execute(
+                        f"SELECT m.id,m.summary,m.body FROM memories m WHERE {current}",
+                        (now, now)):
+                    text = (summary or "") + (body or "")
+                    score = sum(1 for g in grams if g in text)
+                    if score:
+                        scored.append((score, mid))
+                for _, mid in sorted(scored, reverse=True):
+                    if mid not in [r[0] for r in found]:
+                        found.append((mid,))
+                    if len(found) >= 5:
+                        break
             if int(cols[1]) not in [r[0] for r in found]:
                 issues.append(f"search_test miss {test_tsv.name} {q}")
         c.close()
