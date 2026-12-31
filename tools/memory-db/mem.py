@@ -421,9 +421,6 @@ def index():
 def set_status(i, status, source=None):
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
-    for v in (deadline, valid_from, recorded_at):
-        if v:
-            __import__("datetime").datetime.fromisoformat(v)
     c = conn()
     cur = c.execute("UPDATE memories SET status=?,"
                     "source=COALESCE(?,source),updated=? WHERE id=?",
