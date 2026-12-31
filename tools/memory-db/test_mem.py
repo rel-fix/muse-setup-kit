@@ -169,6 +169,11 @@ checks.append(("daily stops on schema mismatch without pruning or index",
                and len(list(daily_dir.glob("memory_backup_2020-*.db"))) == 9
                and not (daily_dir / "idx.md").exists()))
 
+# Future valid_from facts stay out of current search and index.
+fid = mem.add("事実", "将来の事実", "将来本文", valid_from="2999-01-01")
+checks.append(("future valid_from excluded",
+               fid not in [r[0] for r in mem.search("将来本文")]
+               and fid not in [r[0] for r in mem.index()]))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
