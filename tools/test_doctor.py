@@ -58,6 +58,15 @@ checks.append(("missing registry record fails", reg.returncode == 1))
 reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("invalid registry record fails", reg.returncode == 1))
 
+root = pathlib.Path(tempfile.mkdtemp())
+(root / "AGENTS.md").write_text("- 導入形：完成形、todoの置き場所：todo.md、スキル登録の正本：登録側\n")
+(root / "intake_checklist.md").write_text("# x\n"); (root / "todo.md").write_text("# x\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("completed form passes", r.returncode == 0))
+(root / "AGENTS.md").write_text("- 導入形：不明形、todoの置き場所：todo.md、スキル登録の正本：登録側\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("invalid form fails", r.returncode == 1 and "invalid introduction form" in r.stdout))
+
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)
 checks.append(("bogus form rejected", bogus.returncode == 2))

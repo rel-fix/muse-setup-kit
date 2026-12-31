@@ -47,7 +47,9 @@ if agents.exists():
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
 if recorded_form is None and explicit_form is None and agents.exists():
-    issues.append("introduction form not recorded in AGENTS.md")
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
+    issues.append(f"invalid introduction form: {m.group(1)}" if m else "introduction form not recorded in AGENTS.md")
 if explicit_form and recorded_form and explicit_form != recorded_form:
     issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
     notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
