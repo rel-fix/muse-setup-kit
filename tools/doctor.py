@@ -76,6 +76,12 @@ if form in ("partial", "full"):
     elif m.group(1) != "既存のタスク管理":
         issues.append(f"invalid todo location: {m.group(1)}")
 if form == "full":
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
+    m = re.search(r"書き戻し取り込み配線[:：]\s*([^\s、<]+)", header)
+    if m and m.group(1) != "なし":
+        wiring = pathlib.Path(m.group(1))
+        if not (wiring if wiring.is_absolute() else root / wiring).exists():
+            issues.append(f"write-back wiring not found: {m.group(1)}")
     if memory_dir is None:
         issues.append("memory tool folder not recorded in AGENTS.md")
     else:

@@ -6,6 +6,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 # sqlite_memory_index（記憶の目次化）
 
 ## 形
+書き戻し取り込み：対象は目次へ書き戻された本文だけ。順序を保ち、重複は要約と本文の組で判定し、削除・訂正は閉じて置き換え、控えと台帳を残して再実行しても重複させず、秘密は除外する。
 入口条件：目次が常駐文脈を圧迫し、既存の自動記憶を止められる場合だけ使う。それ以外は既存の記憶を正本とする。
 
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
