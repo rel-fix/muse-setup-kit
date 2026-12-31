@@ -50,7 +50,7 @@ if imp.exists():
         if "#secret" in line:
             continue
         if "\t" not in line:
-            print(f"import line skipped (no tab): {line[:80]}"); continue
+            print("import line skipped (no tab)"); continue
         summary, body = line.split("\t", 1)
         if (summary, body) not in seen:
             mem_tool.add("import", summary, body); seen.add((summary, body))
