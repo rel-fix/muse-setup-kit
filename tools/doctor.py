@@ -3,33 +3,70 @@
 
 Usage: python3 doctor.py [root] [--form minimal|partial|full]
 
-The introduction form recorded in AGENTS.md (導入形：最小／部分／フル)
-is the default. An explicit --form that differs is reported as an
-issue and noted as an override in the result.
-
-Root is the folder holding AGENTS.md, intake_checklist.md and
-skill-library/. Checks are mechanical only: placeholder leftovers,
-index/category paths that do not exist, record-file formats, and
-search-test expectations when a memory database is present.
-Results are reported as counts plus a list; nothing is fixed
-automatically, because a path that looks wrong may be intentional
-in that environment. Exit code is 1 when any issue is found.
+The introduction form recorded in AGENTS.md is the default; an explicit
+--form that differs is reported as an issue and noted as an override.
+For the full form, the memory tool folder recorded in AGENTS.md
+(記憶ツールの置き場所) must hold mem.py, daily.py, search_test.tsv and
+memory.db. Checks are mechanical only and read-only: nothing is fixed
+automatically and the search test opens the database read-only, so no
+tables are created or migrated. Exit code is 1 when any issue is found,
+2 for usage errors.
 """
-import pathlib, re, sys
+import argparse, pathlib, re, sqlite3, sys
 
-args = [a for a in sys.argv[1:] if not a.startswith("--form")]
-explicit_form = None
-for a in sys.argv[1:]:
-    if a.startswith("--form="):
-        explicit_form = a.split("=", 1)[1]
-    elif a == "--form":
-        explicit_form = sys.argv[sys.argv.index(a) + 1]
-root = pathlib.Path(args[0] if args else ".")
-issues = []
-notes = []
+parser = argparse.ArgumentParser()
+parser.add_argument("root", nargs="?", default=".")
+parser.add_argument("--form", choices=["minimal", "partial", "full",
+                                       "最小", "部分", "フル"])
+ns = parser.parse_args()
+root = pathlib.Path(ns.root)
+issues, notes = [], []
 if not root.is_dir():
     print(f"issues: 1\n- root not found: {root}")
     sys.exit(1)
+
+agents = root / "AGENTS.md"
+intake = root / "intake_checklist.md"
+index = root / "skill-library" / "INDEX.md"
+usage = root / "skill-library" / "usage.tsv"
+missed = root / "skill-library" / "missed_openings.tsv"
+evaluation = root / "skill-library" / "evaluation_list.md"
+
+form_names = {"最小": "minimal", "部分": "partial", "フル": "full"}
+recorded_form = memory_dir = None
+if agents.exists():
+    text = agents.read_text(errors="replace")
+    m = re.search(r"導入形[:：]\s*(最小|部分|フル)", text)
+    if m:
+        recorded_form = form_names[m.group(1)]
+    m = re.search(r"記憶ツールの置き場所[:：]\s*([^\s、<]+)", text)
+    if m:
+        memory_dir = pathlib.Path(m.group(1))
+        if not memory_dir.is_absolute():
+            memory_dir = root / memory_dir
+explicit_form = form_names.get(ns.form, ns.form)
+form = explicit_form or recorded_form or "partial"
+if explicit_form and recorded_form and explicit_form != recorded_form:
+    issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
+    notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
+notes.append(f"form: {form}")
+
+required = [agents, intake]
+if form in ("partial", "full"):
+    required += [index, usage, evaluation, missed]
+if form == "full":
+    if memory_dir is None:
+        issues.append("memory tool folder not recorded in AGENTS.md")
+    else:
+        required += [memory_dir / "mem.py", memory_dir / "daily.py",
+                     memory_dir / "search_test.tsv", memory_dir / "memory.db"]
+for f in required:
+    if not f.exists():
+        try:
+            name = f.relative_to(root)
+        except ValueError:
+            name = f
+        issues.append(f"missing required file {name}")
 
 def check_placeholders(path):
     if not path.exists():
@@ -49,37 +86,10 @@ def check_paths(path, pattern):
             if not (root / p).exists() and not pathlib.Path(p).exists():
                 issues.append(f"missing path {path.name}:{n} {p}")
 
-agents = root / "AGENTS.md"
-intake = root / "intake_checklist.md"
-index = root / "skill-library" / "INDEX.md"
-usage = root / "skill-library" / "usage.tsv"
-
-# Introduction form: recorded in AGENTS.md, explicit --form overrides.
-form_names = {"最小": "minimal", "部分": "partial", "フル": "full",
-              "minimal": "minimal", "partial": "partial", "full": "full"}
-recorded_form = None
-if agents.exists():
-    m = re.search(r"導入形[:：]\s*(最小|部分|フル)", agents.read_text(errors="replace"))
-    if m:
-        recorded_form = form_names[m.group(1)]
-form = explicit_form or recorded_form or "partial"
-if explicit_form and recorded_form and explicit_form != recorded_form:
-    issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
-    notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
-notes.append(f"form: {form}")
-required = [agents, intake]
-if form in ("partial", "full"):
-    required += [index, usage, root / "skill-library" / "evaluation_list.md",
-                 root / "skill-library" / "missed_openings.tsv"]
-for f in required:
-    if not f.exists():
-        issues.append(f"missing required file {f.relative_to(root)}")
 for f in (agents, intake, index):
     check_placeholders(f)
-# Skill index: path column holds `.../SKILL.md` in backticks or plain.
 check_paths(index, r"`([^`]+/SKILL\.md)`")
 check_paths(index, r"\|\s*([A-Za-z0-9_./-]+/SKILL\.md)\s*\|")
-# Category table in AGENTS.md: second column is a file path.
 if agents.exists():
     for n, line in enumerate(agents.read_text(errors="replace").splitlines(), 1):
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -87,34 +97,66 @@ if agents.exists():
             if not (root / cells[1]).exists():
                 issues.append(f"missing category {agents.name}:{n} {cells[1]}")
 
-if usage.exists():
-    for n, line in enumerate(usage.read_text(errors="replace").splitlines(), 1):
-        if not line.strip() or line.startswith("#") or line.startswith("date\t"):
-            continue
-        cols = line.split("\t")
-        if len(cols) != 3 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cols[0]):
-            issues.append(f"usage format {usage.name}:{n}")
+# Internal links inside placed skills must resolve.
+skill_root = root / "skill-library"
+if skill_root.is_dir():
+    for f in skill_root.rglob("SKILL.md"):
+        for target in re.findall(r"\]\(([^)]+)\)", f.read_text(errors="replace")):
+            if target.startswith(("http://", "https://", "#")):
+                continue
+            if not (f.parent / target.split("#")[0]).exists():
+                issues.append(f"broken skill link {f.relative_to(root)} {target}")
 
-# Search test: only when a memory tool and database sit under root.
-for test_tsv in root.rglob("search_test.tsv"):
-    mem_py = test_tsv.parent / "mem.py"
-    if not mem_py.exists() or not (test_tsv.parent / "memory.db").exists():
-        continue
-    for n, line in enumerate(test_tsv.read_text(errors="replace").splitlines(), 1):
-        if not line.strip() or line.startswith("#") or line.startswith("query\t"):
+def check_tsv(path, header, columns, date_first=True):
+    if not path.exists():
+        return []
+    rows = []
+    for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        if not line.strip() or line.startswith("#") or line == header:
             continue
         cols = line.split("\t")
-        if len(cols) < 2 or not cols[1].strip().isdigit():
-            issues.append(f"search_test format {test_tsv.name}:{n}")
-            continue
-        # Import mem and call search() directly: the CLI search records
-        # misses, and a check must not leave that side effect behind.
-        sys.path.insert(0, str(mem_py.parent))
-        import mem as mem_tool
-        mem_tool.DB = test_tsv.parent / "memory.db"
-        ids = [str(r[0]) for r in mem_tool.search(cols[0], 5)]
-        if cols[1].strip() not in ids[:5]:
-            issues.append(f"search_test miss {test_tsv.name}:{n} {cols[0]}")
+        if len(cols) != columns or (date_first and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cols[0])):
+            issues.append(f"{path.name} format {path.name}:{n}")
+        else:
+            rows.append(cols)
+    return rows
+
+check_tsv(usage, "date\tname\tscene", 3)
+check_tsv(missed, "date\tscene\tmissed\tkind\treview_by", 5)
+if evaluation.exists():
+    for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
+        if line.startswith("|") and "---" not in line and "名前" not in line:
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) >= 2 and cells[1] not in ("未取り込み", "取り込み済み", "見送り"):
+                issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
+
+# Search test: format always; expectations only with a database, read-only.
+for test_tsv in root.rglob("search_test.tsv"):
+    rows = check_tsv(test_tsv, "query\texpected_id\tnote", 3, date_first=False)
+    db = test_tsv.parent / "memory.db"
+    if form == "full" and not db.exists():
+        continue  # already reported as a missing required file
+    if not db.exists():
+        if rows:
+            issues.append(f"search_test without database {test_tsv.relative_to(root)}")
+        continue
+    try:
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        for cols in rows:
+            if not cols[1].strip().isdigit():
+                issues.append(f"search_test format {test_tsv.name} {cols[0]}")
+                continue
+            q = cols[0]
+            found = c.execute(
+                "SELECT m.id FROM mem_fts f JOIN memories m ON m.id=f.rowid"
+                " WHERE mem_fts MATCH ? ORDER BY rank LIMIT 5",
+                (" OR ".join('"' + t.replace('"', '""') + '"' for t in q.split()),)
+            ).fetchall() if len(q) >= 3 else []
+            if int(cols[1]) not in [r[0] for r in found]:
+                issues.append(f"search_test miss {test_tsv.name} {q}")
+        c.close()
+    except sqlite3.Error as e:
+        issues.append(f"search_test database unreadable: {e}")
 
 for n in notes:
     print(n)

@@ -11,7 +11,9 @@ forms = {
              "skill-library/missed_openings.tsv"],
     "フル": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
              "skill-library/usage.tsv", "skill-library/evaluation_list.md",
-             "skill-library/missed_openings.tsv"],
+             "skill-library/missed_openings.tsv", "memory-db/mem.py",
+             "memory-db/daily.py", "memory-db/search_test.tsv",
+             "memory-db/memory.db"],
 }
 checks = []
 for form, files in forms.items():
@@ -19,7 +21,7 @@ for form, files in forms.items():
     for f in files:
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"- 導入形：{form}\n" if f == "AGENTS.md" else "# x\n")
+        p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db\n" if f == "AGENTS.md" else "# x\n")
     ok = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
     checks.append((f"{form} complete passes", ok.returncode == 0))
@@ -27,6 +29,10 @@ for form, files in forms.items():
     ng = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
     checks.append((f"{form} missing one fails", ng.returncode == 1))
+
+bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
+                       capture_output=True, text=True)
+checks.append(("bogus form rejected", bogus.returncode == 2))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

@@ -215,19 +215,21 @@ def _like_escape(text):
 
 def _current():
     # Local-naive "now" as a bound parameter; SQL 'now' is UTC (see above).
-    return "(m.valid_to IS NULL OR m.valid_to > ?)", _now()
+    now = _now()
+    return ("(m.valid_to IS NULL OR m.valid_to > ?)"
+            " AND (m.valid_from IS NULL OR m.valid_from <= ?)", (now, now))
 
 def search_fts(q, limit=10):
     """Full-text search over current facts only (closed facts excluded)."""
     c = conn(); rows = []
-    cur, now = _current()
+    cur, cur_params = _current()
     if len(q) >= 3:
         try:
             match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
             rows = c.execute(
                 "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
                 f" WHERE mem_fts MATCH ? AND {cur} ORDER BY rank LIMIT ?",
-                (match, now, limit)).fetchall()
+                (match, *cur_params, limit)).fetchall()
         except sqlite3.OperationalError:
             rows = []
     if not rows:
@@ -235,7 +237,7 @@ def search_fts(q, limit=10):
         rows = c.execute(
             "SELECT m.id,m.section,m.summary FROM memories m"
             f" WHERE {cur} AND (m.summary LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\') LIMIT ?",
-            (now, like, like, limit)).fetchall()
+            (*cur_params, like, like, limit)).fetchall()
     if not rows and len(q) >= 4:
         parts = [q[i:i + 3] for i in range(0, len(q) - 2, 3)]
         cond = " OR ".join(["m.body LIKE ? ESCAPE '\\'"] * len(parts))
@@ -243,7 +245,7 @@ def search_fts(q, limit=10):
         rows = c.execute(
             f"SELECT m.id,m.section,m.summary FROM memories m WHERE {cur}"
             f" AND ({cond}) ORDER BY ({score}) DESC LIMIT ?",
-            [now] + ["%" + _like_escape(x) + "%" for x in parts] * 2 + [limit]).fetchall()
+            [*cur_params] + ["%" + _like_escape(x) + "%" for x in parts] * 2 + [limit]).fetchall()
     return rows
 
 # --- Similar search: character n-gram TF-IDF + SVD (numpy only) ---
@@ -267,10 +269,10 @@ def similar(q, limit=10, threshold=0.05):
     stamp = c.execute("SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MAX(updated),'')"
                       " FROM memories").fetchone() + (_now()[:16],)
     if _sim_cache.get("stamp") != stamp or _sim_cache.get("db") != str(DB):
-        cur, now = _current()
+        cur, cur_params = _current()
         docs = c.execute(
             "SELECT m.id,m.section,m.summary,m.body FROM memories m"
-            f" WHERE {cur}", (now,)).fetchall()
+            f" WHERE {cur}", cur_params).fetchall()
         if not docs:
             return []
         doc_grams = [_grams(((s or "") + " ") * 3 + (b or ""))
@@ -350,7 +352,8 @@ def index():
     return conn().execute(
         "SELECT id,section,summary FROM memories"
         " WHERE status!='done' AND (valid_to IS NULL OR valid_to > ?)"
-        " ORDER BY section,id", (_now(),)).fetchall()
+        " AND (valid_from IS NULL OR valid_from <= ?)"
+        " ORDER BY section,id", (_now(), _now())).fetchall()
 
 def set_status(i, status, source=None):
     if status not in ("active", "waiting", "done"):

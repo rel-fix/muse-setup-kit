@@ -1,9 +1,13 @@
 # Personal data from running the kit in a cloned folder. Never commit it:
 # the memory database and its backups, the generated index, the resident
-# index file, and the skill usage log.
+# index file, and personal records (usage, missed openings, evaluation
+# list, search test). Remove a line only when sharing is intended.
 memory.db
 memory_backup_*.db
 MEMORY_index.md
 MEMORY.md
 usage.tsv
+missed_openings.tsv
+evaluation_list.md
+search_test.tsv
 __pycache__/

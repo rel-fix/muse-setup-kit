@@ -99,6 +99,7 @@ description: "原因を述べる、pushや接続の失敗を報告する、仕�
 
 - 測る。速度の原因を述べる前に、区間ごとの実測を取る。全体の時間だけでなく、工程・経路ごとに分けて測り、どこで時間を使っているかを数で示す。
 
-- 確認する。リンクやページや書き込みの成否を述べる前に、[verify_through_the_consumer_path](../verify_through_the_consumer_path/SKILL.md) でユーザーが使う経路で確認する。
+- 伏せる。設定値や接続先を根拠に挙げるときは、秘密情報（パスワード、鍵、トークン、接続文字列の認証部分）を伏せ、項目名と有無・形式だけを示す。
+- 確認する。リンクやページや書き込みの成否を述べる前に、スキル「verify_through_the_consumer_path」（置き場所は索引で引く） でユーザーが使う経路で確認する。
 
-- 確認する。恒久ルールとして記録する前に、[check_content_before_recording_permanent_rules](../check_content_before_recording_permanent_rules/SKILL.md) で内容と日付を確認する。
+- 確認する。恒久ルールとして記録する前に、スキル「check_content_before_recording_permanent_rules」（置き場所は索引で引く） で内容と日付を確認する。
