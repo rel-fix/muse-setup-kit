@@ -174,6 +174,9 @@ def supersede(old_id, section, summary, body, valid_from=None):
     now = _now()
     if old[0] is not None and old[0] <= now:
         raise ValueError(f"old id already closed: {old_id}")
+    if c.execute("SELECT 1 FROM relations WHERE b=? AND kind='supersedes'",
+                 (old_id,)).fetchone():
+        raise ValueError(f"old id already superseded: {old_id}")
     start = valid_from or now
     # One transaction: a failure must not leave both facts current.
     try:
