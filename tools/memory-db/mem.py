@@ -452,5 +452,7 @@ if __name__ == "__main__":
             print(reorg())
         else:
             print(__doc__, file=sys.stderr); sys.exit(2)
-    except (IndexError, ValueError, RuntimeError) as e:
+    except IndexError:
+        print("error: missing argument", file=sys.stderr); sys.exit(2)
+    except (ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr); sys.exit(1)

@@ -9,6 +9,8 @@ Index output is $MEMORY_INDEX or MEMORY_index.md next to this script.
 Copy the generated index into your MEMORY.md, or point $MEMORY_INDEX at it.
 """
 import sqlite3, pathlib, shutil, datetime, os, sys
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import mem as mem_tool
 
 base = pathlib.Path(__file__).parent
 db = pathlib.Path(os.environ.get("MEMORY_DB", base / "memory.db"))
@@ -24,6 +26,11 @@ for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
     old.unlink()
 
 c = sqlite3.connect(db)
+version = c.execute("PRAGMA user_version").fetchone()[0]
+if version > mem_tool.SCHEMA_VERSION:
+    print(f"database schema version {version} is newer than this tool "
+          f"({mem_tool.SCHEMA_VERSION}); update the tool first", file=sys.stderr)
+    sys.exit(1)
 # Past-deadline memories move to done and leave the index.
 now = datetime.datetime.now().isoformat(timespec="seconds")  # local naive; SQL 'now' is UTC
 c.execute("UPDATE memories SET status='done' WHERE status='active' AND"
@@ -42,6 +49,6 @@ for i, sec, summary in c.execute(
         " ORDER BY section,id", (now,)):
     if sec != cur:
         cur = sec; lines.append(f"## {sec}")
-    lines.append(f"- [{i}] {(summary or '')[:80]}")
+    lines.append(f"- [{i}] {mem_tool.one_line(summary)}")
 index_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 print("done", c.execute("SELECT status,COUNT(*) FROM memories GROUP BY status").fetchall())

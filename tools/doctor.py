@@ -11,10 +11,13 @@ Results are reported as counts plus a list; nothing is fixed
 automatically, because a path that looks wrong may be intentional
 in that environment. Exit code is 1 when any issue is found.
 """
-import pathlib, re, subprocess, sys
+import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
 issues = []
+if not root.is_dir():
+    print(f"issues: 1\n- root not found: {root}")
+    sys.exit(1)
 
 def check_placeholders(path):
     if not path.exists():
@@ -39,6 +42,9 @@ intake = root / "intake_checklist.md"
 index = root / "skill-library" / "INDEX.md"
 usage = root / "skill-library" / "usage.tsv"
 
+for f in (agents, intake):
+    if not f.exists():
+        issues.append(f"missing required file {f.name}")
 for f in (agents, intake, index):
     check_placeholders(f)
 # Skill index: path column holds `.../SKILL.md` in backticks or plain.
@@ -54,7 +60,7 @@ if agents.exists():
 
 if usage.exists():
     for n, line in enumerate(usage.read_text(errors="replace").splitlines(), 1):
-        if not line.strip() or line.startswith("#"):
+        if not line.strip() or line.startswith("#") or line.startswith("date\t"):
             continue
         cols = line.split("\t")
         if len(cols) != 3 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cols[0]):
@@ -66,15 +72,18 @@ for test_tsv in root.rglob("search_test.tsv"):
     if not mem_py.exists() or not (test_tsv.parent / "memory.db").exists():
         continue
     for n, line in enumerate(test_tsv.read_text(errors="replace").splitlines(), 1):
-        if not line.strip() or line.startswith("#"):
+        if not line.strip() or line.startswith("#") or line.startswith("query\t"):
             continue
         cols = line.split("\t")
         if len(cols) < 2 or not cols[1].strip().isdigit():
             issues.append(f"search_test format {test_tsv.name}:{n}")
             continue
-        out = subprocess.run([sys.executable, str(mem_py), "search", cols[0]],
-                             capture_output=True, text=True)
-        ids = [l.split()[0] for l in out.stdout.splitlines() if l.split()]
+        # Import mem and call search() directly: the CLI search records
+        # misses, and a check must not leave that side effect behind.
+        sys.path.insert(0, str(mem_py.parent))
+        import mem as mem_tool
+        mem_tool.DB = test_tsv.parent / "memory.db"
+        ids = [str(r[0]) for r in mem_tool.search(cols[0], 5)]
         if cols[1].strip() not in ids[:5]:
             issues.append(f"search_test miss {test_tsv.name}:{n} {cols[0]}")
 
