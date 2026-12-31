@@ -40,6 +40,17 @@ raw.backup(dest)
 dest.close(); raw.close()
 c = mem_tool.conn()  # migrates old schemas in place
 counts = mem_tool.reorg()
+# Write-back import: lines appended to $MEMORY_IMPORT (summary<TAB>body)
+# are imported once, keyed by (summary, body); secret-marked lines skip.
+imp = pathlib.Path(os.environ.get("MEMORY_IMPORT", base / "memory_import.tsv"))
+if imp.exists():
+    seen = {(r[0], r[1]) for r in c.execute("SELECT summary, body FROM memories")}
+    for line in imp.read_text(encoding="utf-8").splitlines():
+        if "\t" not in line or line.startswith("#secret"):
+            continue
+        summary, body = line.split("\t", 1)
+        if (summary, body) not in seen:
+            mem_tool.add("import", summary, body); seen.add((summary, body))
 lines = ["# MEMORY.md", "",
          "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
          f"本文は `python3 {base / 'mem.py'} get <id>` で読む。", ""]
