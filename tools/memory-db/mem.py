@@ -235,6 +235,23 @@ def _current():
     return ("(m.valid_to IS NULL OR m.valid_to > ?)"
             " AND (m.valid_from IS NULL OR m.valid_from <= ?)", (now, now))
 
+def search_fts_only(q, limit=10):
+    """Pure FTS, no LIKE fallback (for comparison measurements)."""
+    c = conn(); cur, cur_params = _current()
+    if len(q) < 3:
+        return []
+    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
+    try:
+        return c.execute(
+            "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
+            f" WHERE mem_fts MATCH ? AND {cur} ORDER BY rank LIMIT ?",
+            (match, *cur_params, limit)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+def relations_list():
+    return conn().execute("SELECT a,b,kind FROM relations ORDER BY a,b").fetchall()
+
 def search_fts(q, limit=10):
     """Full-text search over current facts only (closed facts excluded)."""
     c = conn(); rows = []
