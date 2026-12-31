@@ -189,6 +189,15 @@ def supersede(old_id, section, summary, body, valid_from=None):
         c.rollback(); raise
     return new_id
 
+def relate(a, b, kind="supersedes"):
+    """Link two existing facts without creating or closing either."""
+    c = conn()
+    for i in (a, b):
+        if c.execute("SELECT 1 FROM memories WHERE id=?", (i,)).fetchone() is None:
+            raise ValueError(f"id not found: {i}")
+    c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,?)", (a, b, kind))
+    c.commit(); return True
+
 def asof(t, q=None):
     """Versions believed at time T: recorded by T and valid at T.
     Current rows and closed versions in history are both considered."""
@@ -435,6 +444,10 @@ if __name__ == "__main__":
                 print("not found or closed", file=sys.stderr); sys.exit(1)
         elif cmd == "supersede":
             print(supersede(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]))
+        elif cmd == "relate":
+            relate(int(sys.argv[2]), int(sys.argv[3]),
+                   sys.argv[4] if len(sys.argv) > 4 else "supersedes")
+            print("related")
         elif cmd == "close":
             if close(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None):
                 print("closed")

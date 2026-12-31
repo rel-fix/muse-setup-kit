@@ -187,7 +187,7 @@ for test_tsv in root.rglob("search_test.tsv"):
                         (now, now)):
                     text = (summary or "") + (body or "")
                     score = sum(1 for g in grams if g in text)
-                    if score:
+                    if score >= 2:
                         scored.append((score, mid))
                 for _, mid in sorted(scored, reverse=True):
                     if mid not in [r[0] for r in found]:
