@@ -23,7 +23,7 @@ for form, files in forms.items():
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md\n" if f == "AGENTS.md" else "# x\n")
     if f.endswith("memory.db"):
-        c = sqlite3.connect(p); c.execute("CREATE TABLE memories(id INTEGER, section TEXT, summary TEXT, body TEXT, status TEXT, valid_from TEXT, valid_to TEXT, uses INTEGER, last_used TEXT, updated TEXT)")
+        p.unlink(); c = sqlite3.connect(p); c.execute("CREATE TABLE memories(id INTEGER, section TEXT, summary TEXT, body TEXT, status TEXT, valid_from TEXT, valid_to TEXT, uses INTEGER, last_used TEXT, updated TEXT)")
         c.execute("CREATE VIRTUAL TABLE memories_fts USING fts5(summary, body, tokenize='trigram')"); c.commit(); c.close()
     ok = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
