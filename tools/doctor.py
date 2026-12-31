@@ -58,8 +58,9 @@ if form in ("partial", "full"):
     required += [index, usage, evaluation, missed]
     # todo is required unless AGENTS.md records an existing task manager.
     agents_text = agents.read_text(errors="replace") if agents.exists() else ""
-    if "todo.md" in agents_text:
-        required.append(root / "todo.md")
+    m = re.search(r"todoの置き場所[:：]\s*([^\s、<]+)", agents_text)
+    if m and m.group(1).endswith("todo.md"):
+        required.append(root / m.group(1))
 if form == "full":
     if memory_dir is None:
         issues.append("memory tool folder not recorded in AGENTS.md")
@@ -127,7 +128,13 @@ def check_tsv(path, header, columns, date_first=True):
             rows.append(cols)
     return rows
 
-usage_rows = check_tsv(usage, "date\tname\tscene\taggregated", 4) if usage.exists() and "aggregated" in usage.read_text(errors="replace").splitlines()[0] else check_tsv(usage, "date\tname\tscene", 3)
+if usage.exists():
+    for n, line in enumerate(usage.read_text(errors="replace").splitlines(), 1):
+        if not line.strip() or line.startswith("#") or line in ("date\tname\tscene", "date\tname\tscene\taggregated"):
+            continue
+        cols = line.split("\t")
+        if len(cols) not in (3, 4) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cols[0]):
+            issues.append(f"usage.tsv format usage.tsv:{n}")
 check_tsv(missed, "date\tscene\tmissed\tkind\treview_by", 5)
 if evaluation.exists():
     for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
