@@ -33,16 +33,15 @@ if version > mem_tool.SCHEMA_VERSION:
     sys.exit(1)
 
 # Back up before migration, so the copy is the pre-migration state.
-raw = sqlite3.connect(db)
+raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 backup_path = db.with_name(f"memory_backup_{datetime.date.today()}.db")
 dest = sqlite3.connect(backup_path)
 raw.backup(dest)
 dest.close(); raw.close()
 c = mem_tool.conn()  # migrates old schemas in place
-for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
-    old.unlink()
-
 counts = mem_tool.reorg()
+for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
+    old.unlink()  # prune only after reorg succeeded
 lines = ["# MEMORY.md", "",
          "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
          f"本文は `python3 {base / 'mem.py'} get <id>` で読む。", ""]
@@ -51,7 +50,7 @@ for i, sec, summary in mem_tool.index():
     if sec != cur:
         cur = sec; lines.append(f"## {sec}")
     lines.append(f"- [{i}] {mem_tool.one_line(summary)}")
-tmp = index_path.with_suffix(".tmp")
+tmp = index_path.with_name(f".{index_path.name}.{os.getpid()}.tmp")
 tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 tmp.replace(index_path)  # atomic: a stop mid-write keeps the old index
 print("done", counts)
