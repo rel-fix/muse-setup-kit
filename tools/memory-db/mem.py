@@ -122,7 +122,12 @@ def _insert(c, section, summary, body, now, deadline=None, source=None,
     return cur.lastrowid
 
 def _norm_dt(v):
-    return __import__("datetime").datetime.fromisoformat(v).isoformat(timespec="seconds") if v else v
+    if not v:
+        return v
+    d = __import__("datetime").datetime.fromisoformat(v)
+    if d.tzinfo is not None:
+        d = d.astimezone().replace(tzinfo=None)
+    return d.isoformat(timespec="seconds")
 
 def add(section, summary, body, deadline=None, source=None,
         valid_from=None, recorded_at=None, status="active"):
@@ -268,7 +273,7 @@ def search_fts_only(q, limit=10):
         raise ValueError("query too short to measure FTS")
     _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
-        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone():
+        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or not _raw.execute("SELECT count(*) FROM mem_fts").fetchone()[0]:
             raise ValueError("FTS table missing, cannot measure")
     finally:
         _raw.close()
