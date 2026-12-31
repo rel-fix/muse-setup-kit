@@ -24,7 +24,7 @@
 <tr><td>文脈の節約とスクリプト化</td><td>新しい作業・使用量65％超・大きな作業の前に、分ける／移る／委任する提案を出す。同じ手順3回以上の見込み・対象10件以上・大きな一覧／ログは、1件で判定を確定してスクリプト化し、件数・失敗・結論だけ読む。判定の正本は templates/AGENTS.md、入口点検表は短い判定質問だけを持つ</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
 <tr><td>参照知識の使い方</td><td>置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける</td><td><a href="skills/reference_use/SKILL.md">reference_use</a></td></tr>
 <tr><td>運用の手順</td><td>委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証</td><td><a href="skills/delegate_with_fixed_completion_conditions/SKILL.md">delegate_with_fixed_completion_conditions</a><br><a href="skills/confirm_scope_before_building_structural_change/SKILL.md">confirm_scope_before_building_structural_change</a><br><a href="skills/check_primary_source_before_stating_cause/SKILL.md">check_primary_source_before_stating_cause</a><br><a href="skills/budget_shared_quota_for_periodic_jobs/SKILL.md">budget_shared_quota_for_periodic_jobs</a><br><a href="skills/verify_through_the_consumer_path/SKILL.md">verify_through_the_consumer_path</a></td></tr>
-<tr><td>配線の機械判定</td><td>置換漏れ、索引とカテゴリのpath実在、記録ファイルの形式、検索試験を件数で判定する。自動では直さない</td><td><a href="tools/doctor.py">tools/doctor.py</a></td></tr>
+<tr><td>配線の機械判定</td><td>必須ファイルの実在、置換漏れ、索引とカテゴリのpath実在、記録ファイルの形式、検索試験を件数で判定する。キット側から実行する。自動では直さない</td><td><a href="tools/doctor.py">tools/doctor.py</a></td></tr>
 <tr><td>書き方と記録</td><td>例は環境の実例をそのまま入れず一般的な言い方へ直す。案は思いつきを並べず、効果が測れるか、手間に対して使う場面があるかを添える。ルールは出所を分け、曖昧さの削除を全面禁止や例外の新造にしない</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 </tbody>
 </table>
