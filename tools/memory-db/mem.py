@@ -99,7 +99,7 @@ def conn():
                         ("history", ("valid_from","valid_to","recorded_at","changed"))):
         for _col in _cols:
             try:
-                for _rid, _v in c.execute(f"SELECT rowid,{_col} FROM {_tbl} WHERE {_col} IS NOT NULL AND ({_col} LIKE '% %' OR {_col} LIKE '%+%' OR length({_col})=10)").fetchall():
+                for _rid, _v in c.execute(f"SELECT rowid,{_col} FROM {_tbl} WHERE {_col} IS NOT NULL AND ({_col} LIKE '% %' OR {_col} LIKE '%+%' OR {_col} LIKE '%Z' OR {_col} GLOB '*-[0-9][0-9]:[0-9][0-9]' OR length({_col})=10)").fetchall():
                     try: c.execute(f"UPDATE {_tbl} SET {_col}=? WHERE rowid=?", (_norm_dt(_v), _rid))
                     except Exception: pass
             except Exception: pass
