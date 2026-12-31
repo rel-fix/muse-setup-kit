@@ -368,6 +368,10 @@ def similar(q, limit=10, threshold=0.05):
 
 def search_hybrid(q, limit=10):
     """FTS first, similar fills the rest; no LIKE fallback (comparison)."""
+    try:
+        import numpy  # noqa
+    except ImportError:
+        raise ValueError("similar search unavailable to measure")
     rows = list(search_fts_only(q, limit))
     seen = {r[0] for r in rows}
     for r in similar(q, limit):
