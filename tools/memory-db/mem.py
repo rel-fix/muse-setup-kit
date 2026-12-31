@@ -462,12 +462,17 @@ def touch(i):
     c.commit()
 
 def reorg():
-    c = conn()
-    c.execute("UPDATE memories SET status='done' WHERE status!='done' AND"
-              " ((deadline IS NOT NULL AND deadline < ?)"
-              "  OR (valid_to IS NOT NULL AND valid_to <= ?))",
-              (datetime.date.today().isoformat(), _now()))
+    c = conn(); now = _now()
+    ids = [r[0] for r in c.execute(
+        "SELECT id FROM memories WHERE status IN ('active','waiting') AND"
+        " ((deadline IS NOT NULL AND deadline < ?)"
+        "  OR (valid_to IS NOT NULL AND valid_to <= ?))",
+        (datetime.date.today().isoformat(), now))]
+    for i in ids:
+        c.execute("UPDATE memories SET status='done',updated=? WHERE id=?", (now, i))
     c.commit()
+    if ids:
+        print("expired to done:", ids)
     return c.execute("SELECT status,COUNT(*) FROM memories GROUP BY status").fetchall()
 
 def search_logged(q, limit=10):

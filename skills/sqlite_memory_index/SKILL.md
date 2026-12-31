@@ -47,7 +47,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 - recorded_at：その版を記録した時刻。valid_fromと分けることで、「時点Tで信じていたこと」（recorded_at<=Tで期間がTを含む版、history内も含む）と「今の真実」を分けて引ける（`mem.py asof <日付> [語]`。日付だけならその日の終わり）
 - 古い事実は消さず閉じる：置き換えは `supersede`（旧を閉じ、新とrelationsのsupersedesで結ぶ）、終わりだけなら `close`。閉じた事実は目次と現在の検索から外れ、asofでは引ける
 - 書き換え（update）は前の版をhistoryへ閉じて残す（valid_to=書き換え時刻）。列が無い既存データベースでは、valid_from／recorded_atを作成時刻で補う
-- 期限（deadline）とvalid_toは別物：deadlineはやることの期限、valid_toは事実が成り立たなくなる時刻。再編（daily.py／reorg）はどちらも過ぎたら完了へ移す
+- 期限（deadline）とvalid_toは別物：deadlineはやることの期限、valid_toは事実が成り立たなくなる時刻。再編（daily.py／reorg）はactiveとwaitingのどちらも、過ぎたら完了へ移し、移したIDを報告する
 - 端の挙動：supersede は旧IDが存在しない／既に閉じている場合はエラーで何も作らない。update は閉じた事実を復活させない。目次表示は改行を空白にし、80文字超は末尾を「…」で切る（説明自体は切らないため、説明は1行に収まる長さで書く）
 
 ## 類似検索

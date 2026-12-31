@@ -93,6 +93,11 @@ checks.append(("index display is one line and marks truncation",
 mem.reorg()
 index_ids = [r[0] for r in mem.index()]
 checks.append(("past deadline leaves index", b not in index_ids and a in index_ids))
+w2 = mem.add("s", "期限切れ待ち", "x", deadline="2000-01-01", status="waiting")
+w3 = mem.add("s", "期限前待ち", "x", deadline="2999-01-01", status="waiting")
+mem.reorg()
+checks.append(("waiting past deadline expires, future stays",
+               mem.show(w2)[7] == "done" and mem.show(w3)[7] == "waiting"))
 
 # Legacy schema: an older DB has search_misses(q, at) with no created
 # column. Opening it must migrate in place (backfilling created from at)
