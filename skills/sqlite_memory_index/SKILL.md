@@ -37,7 +37,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 ## 検索の空振り・履歴・関連
 - search_misses：引いて見つからなかった語を記録し、目次の説明へ足すべき言葉を判断する材料にする
 - history：説明や本文を書き換える前に前の版を残す
-- relations：現時点では supersede の置き換え関係（a、b、kind='supersedes'）の記録だけ。関係を結ぶ・引くコマンドは無い
+- relations：現時点では supersede の置き換え関係（a、b、kind='supersedes'）の記録だけ。関係だけ結ぶ relate コマンドがあり、a が新しい方・b が古い方（向きは supersede と同じ）。関係を引くコマンドは無い
 - 説明は対象＋状態＋期限の形で書く。短い説明は開く判断ができないため補う
 - 状態や説明の自動判定・自動補完は誤判定が多いため、手で付けるものだけにする
 

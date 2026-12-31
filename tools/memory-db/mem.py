@@ -191,7 +191,14 @@ def supersede(old_id, section, summary, body, valid_from=None):
 
 def relate(a, b, kind="supersedes"):
     """Link two existing facts without creating or closing either."""
+    if a == b:
+        raise ValueError("self relation")
+    if kind != "supersedes":
+        raise ValueError(f"unknown kind: {kind}")
     c = conn()
+    if c.execute("SELECT 1 FROM relations WHERE (a=? AND b=?) OR (a=? AND b=?)",
+                 (a, b, b, a)).fetchone():
+        raise ValueError("relation already exists")
     for i in (a, b):
         if c.execute("SELECT 1 FROM memories WHERE id=?", (i,)).fetchone() is None:
             raise ValueError(f"id not found: {i}")

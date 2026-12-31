@@ -5,7 +5,7 @@
 - 本体：SQLite 1ファイル（id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
 - 目次：IDと1行の説明だけ。説明は対象＋状態＋期限の形で1行に収まる長さで書く。目次表示では改行を空白に置き換え、80文字を超えた分は末尾を「…」で切って表示する（データベース内の説明自体は切らない）
 - ツール（mem.py）：search（全文検索の結果を先に置き、不足分を類似検索で補う。全文検索で見つからなかった語は空振りとして記録）／similar（文字n-gram TF-IDF＋SVD、numpyのみ）／get（使用回数と最終使用日を記録）／show（時間の属性付き）／add／update（前の版をhistoryへ閉じて残す）／supersede（旧事実を閉じて置き換える）／close（事実を終わらせる）／asof（時点Tで信じていたことを引く）／index（目次を作り直す）／count／misses／reorg
-- 表：search_misses（引いて見つからなかった語）、history（書き換える前の版）、relations（現時点では supersede の置き換え関係の記録だけ。関係を結ぶ・引くコマンドは無い）
+- 表：search_misses（引いて見つからなかった語）、history（書き換える前の版）、relations（現時点では supersede の置き換え関係の記録だけ。関係だけ結ぶ relate コマンドがあり、a が新しい方・b が古い方（向きは supersede と同じ）。関係を引くコマンドは無い）
 - スキーマ版数：PRAGMA user_version に記録する。ツールより新しい版数のデータベースは開かずに止まる
 - get --no-touch：使用回数と最終使用日を記録せずに読む。監査と検索試験用で、通常の読み取りでは使わない（使用記録が実態より少なくなるため）
 - 終了コード：0は正常、1は見つからない・値が不正、2は使い方の誤り
