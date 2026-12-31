@@ -169,7 +169,7 @@ def close(i, valid_to=None):
     search, and stays readable through `asof`."""
     c = conn(); now = _now()
     end = valid_to or now
-    end = __import__("datetime").datetime.fromisoformat(end).isoformat(timespec="seconds")
+    end = _norm_dt(end)
     cur = c.execute("UPDATE memories SET valid_to=?,"
                     "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
                     " WHERE id=? AND (valid_to IS NULL OR valid_to > ?)",
@@ -273,7 +273,7 @@ def search_fts_only(q, limit=10):
         raise ValueError("query too short to measure FTS")
     _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
-        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or not _raw.execute("SELECT count(*) FROM mem_fts").fetchone()[0]:
+        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or _raw.execute("SELECT count(*) FROM mem_fts").fetchone()[0] != _raw.execute("SELECT count(*) FROM memories").fetchone()[0]:
             raise ValueError("FTS table missing, cannot measure")
     finally:
         _raw.close()
