@@ -164,7 +164,7 @@ for test_tsv in root.rglob("search_test.tsv"):
             now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
             current = ("(m.valid_to IS NULL OR m.valid_to > ?)"
                        " AND (m.valid_from IS NULL OR m.valid_from <= ?)"
-                       " AND m.status!='done'")
+                       ")")
             if len(q) >= 3:
                 found = c.execute(
                     "SELECT m.id FROM mem_fts f JOIN memories m ON m.id=f.rowid"
