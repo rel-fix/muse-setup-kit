@@ -13,6 +13,8 @@ Usage:
   python3 mem.py supersede <old_id> <section> <summary> <body>
                                      # close the old fact, add its replacement
   python3 mem.py close <id> [valid_to]          # end a fact without deleting it
+  python3 mem.py relate <new_id> <old_id>       # link only, neither closed
+  python3 mem.py relations                      # list relations
   python3 mem.py asof <YYYY-MM-DD[THH:MM:SS]> [term]
                                      # what was believed at that point in time
   python3 mem.py index               # print the index (active/waiting only)
@@ -158,8 +160,8 @@ def close(i, valid_to=None):
     end = valid_to or now
     cur = c.execute("UPDATE memories SET valid_to=?,"
                     "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
-                    " WHERE id=? AND valid_to IS NULL",
-                    (end, end, now, now, i))
+                    " WHERE id=? AND (valid_to IS NULL OR valid_to > ?)",
+                    (end, end, now, now, i, end))
     c.commit(); return cur.rowcount > 0
 
 def supersede(old_id, section, summary, body, valid_from=None):
@@ -199,6 +201,9 @@ def relate(a, b, kind="supersedes"):
     if kind != "supersedes":
         raise ValueError(f"unknown kind: {kind}")
     c = conn()
+    if c.execute("SELECT 1 FROM relations WHERE b=? AND kind='supersedes'",
+                 (b,)).fetchone():
+        raise ValueError("old id already has a successor")
     if c.execute("SELECT 1 FROM relations WHERE (a=? AND b=?) OR (a=? AND b=?)",
                  (a, b, b, a)).fetchone():
         raise ValueError("relation already exists")
