@@ -8,7 +8,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 ## 形
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
 - 目次：`MEMORY.md`（IDと1行の説明だけ）
-- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / asof / index / count / misses / reorg）。定期処理は `<memory-db>/daily.py`
+- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / asof / index / count / misses / reorg）。定期処理は `<memory-db>/daily.py`
 
 `<memory-db>` はツールを置いたフォルダに置き換える。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
 
