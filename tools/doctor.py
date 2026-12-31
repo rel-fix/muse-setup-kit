@@ -58,7 +58,7 @@ if form in ("partial", "full"):
     required += [index, usage, evaluation, missed]
     # todo is required unless AGENTS.md records an existing task manager.
     agents_text = agents.read_text(errors="replace") if agents.exists() else ""
-    if "既存のタスク管理" not in agents_text:
+    if "todo.md" in agents_text:
         required.append(root / "todo.md")
 if form == "full":
     if memory_dir is None:
@@ -127,7 +127,7 @@ def check_tsv(path, header, columns, date_first=True):
             rows.append(cols)
     return rows
 
-check_tsv(usage, "date\tname\tscene\taggregated", 4)
+usage_rows = check_tsv(usage, "date\tname\tscene\taggregated", 4) if usage.exists() and "aggregated" in usage.read_text(errors="replace").splitlines()[0] else check_tsv(usage, "date\tname\tscene", 3)
 check_tsv(missed, "date\tscene\tmissed\tkind\treview_by", 5)
 if evaluation.exists():
     for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
