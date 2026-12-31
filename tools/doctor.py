@@ -182,8 +182,7 @@ for test_tsv in test_tsvs:
             q = cols[0]
             now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
             current = ("(m.valid_to IS NULL OR m.valid_to > ?)"
-                       " AND (m.valid_from IS NULL OR m.valid_from <= ?)"
-                       ")")
+                       " AND (m.valid_from IS NULL OR m.valid_from <= ?)")
             if len(q) >= 3:
                 found = c.execute(
                     "SELECT m.id FROM mem_fts f JOIN memories m ON m.id=f.rowid"
