@@ -49,6 +49,20 @@ checks.append(("supersede links relations",
                mem.conn().execute("SELECT COUNT(*) FROM relations"
                                   " WHERE a=? AND b=? AND kind='supersedes'",
                                   (new, old)).fetchone()[0] == 1))
+# Timezone: closing "now" (local naive) must leave index/search at once,
+# in any TZ. Mixing SQL UTC 'now' would keep it for the UTC offset.
+c1 = mem.add("事実", "閉じる対象の事実", "閉じたら現在の検索から外れる語彙クローズ。")
+mem.close(c1)
+checks.append(("closed now leaves index and search in any timezone",
+               c1 not in [r[0] for r in mem.index()]
+               and c1 not in [r[0] for r in mem.search_fts("語彙クローズ", 5)]
+               and c1 not in [r[0] for r in mem.similar("語彙クローズ", 5)]))
+w = mem.add("進行中", "判断待ちのメモリ", "statusとsourceを付けられる。",
+            status="waiting", source="本人")
+checks.append(("status/source settable via add and set_status",
+               mem.show(w)[7] == "waiting"
+               and mem.set_status(w, "active", "メール")
+               and mem.show(w)[7] == "active"))
 mem.reorg()
 index_ids = [r[0] for r in mem.index()]
 checks.append(("past deadline leaves index", b not in index_ids and a in index_ids))

@@ -17,12 +17,12 @@
 <table>
 <thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
 <tbody>
-<tr><td>記憶の持ち場</td><td>本体はSQLite、目次ファイルは検索IDと1行だけ。毎日定時に重複を再編し、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
+<tr><td>記憶の持ち場</td><td>本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れの完了移行・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
 <tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。開いたファイル名を宣言する</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/agents/category.md">templates/agents/category.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 <tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を宣言する</td><td><a href="templates/skill-library/INDEX.md">templates/skill-library/INDEX.md</a></td></tr>
 <tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td><a href="skills/skill-intake-review/SKILL.md">skill-intake-review</a></td></tr>
-<tr><td>文脈の節約</td><td>文脈の節約の提案：新しい作業が来たとき、文脈使用量が65％を超えたとき、大きな作業の前に、サイドチャットへ分けるか、引き継ぎメモを作って新しいチャットへ移るか、担当へ委任するかを提案する。大きな作業の前後で文脈使用量を測り、残りトークン数で判断する。65％を飛ばして一気に増える場合があるため、割合だけでは間に合わない</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
-<tr><td>スクリプト化</td><td>スクリプト化：同じ手順を3回以上、または対象10件以上、または大きな一覧・ログを読む場合は、まず1件で判定を確定してスクリプト化し、出力は件数・失敗・結論だけ読む。件ごとに判断が違う場合と、外部作用・承認が要る場合は除く。判断が不要な定期実行はスクリプトとタイマーで作る</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
+<tr><td>文脈の節約</td><td>新しい作業・使用量65％超・大きな作業の前に、分ける／移る／委任する提案を出す。判定の正本は templates/AGENTS.md、入口点検表は短い判定質問だけを持つ</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
+<tr><td>スクリプト化</td><td>同じ手順3回以上の見込み・対象10件以上・大きな一覧／ログは、1件で判定を確定してスクリプト化し、件数・失敗・結論だけ読む。判定の正本は templates/AGENTS.md</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
 <tr><td>参照知識の使い方</td><td>置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける</td><td><a href="skills/reference_use/SKILL.md">reference_use</a></td></tr>
 <tr><td>運用の手順</td><td>委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証</td><td><a href="skills/delegate_with_fixed_completion_conditions/SKILL.md">delegate_with_fixed_completion_conditions</a><br><a href="skills/confirm_scope_before_building_structural_change/SKILL.md">confirm_scope_before_building_structural_change</a><br><a href="skills/check_primary_source_before_stating_cause/SKILL.md">check_primary_source_before_stating_cause</a><br><a href="skills/budget_shared_quota_for_periodic_jobs/SKILL.md">budget_shared_quota_for_periodic_jobs</a><br><a href="skills/verify_through_the_consumer_path/SKILL.md">verify_through_the_consumer_path</a></td></tr>
 <tr><td>案の出し方</td><td>思いつきを並べない。効果が測れるか、手間に対して使う場面があるかを添える。良い案が思いつかないならそう言う</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a></td></tr>
@@ -54,12 +54,12 @@
 
 ## セットアップ
 
-前提はPython 3だけです（記憶の道具は標準ライブラリのみ）。
+前提はPython 3です。記憶の道具は標準ライブラリのみで動き、類似検索だけ任意でnumpyを使います（無ければ全文検索のみに戻ります）。
 
 1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリを自分の作業に合わせて直す。`<memory-db>` は道具を置いたフォルダに置き換える
 2. `templates/agents/category.md` を複製し、場面限定のルールを入れる
 3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を自分のスキルに合わせて直す
-4. `templates/skill-library/INDEX.md` を索引とし、場面限定スキルをカテゴリフォルダへ置く。`skills/` の9件はそのまま使える形です
+4. `templates/skill-library/INDEX.md` を索引とし、場面限定スキルを `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する。`skills/` の9件も同じ形で置く（よく使うものだけ常駐側のスキル置き場所へ）。あわせて `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ、`templates/search_test.tsv` を記憶の道具と同じフォルダへ置く
 5. 記憶の道具の動作を確認し、最初の記憶を入れる
 
 ```bash
@@ -78,7 +78,8 @@ python3 tools/memory-db/mem.py index
 - 作業開始時：入口点検表で分類し、記憶とスキルを場面を表す語で検索し、語と結果、開いたカテゴリファイル名を宣言する
 - スキルを取り込むとき：精査4点を確認し、既存の似たスキルと照合してから置き場所を決める（[skill-intake-review](skills/skill-intake-review/SKILL.md)）
 - 使ったスキルは使用記録へ残し、使われていないものは置き場所と索引を見直す
-- 毎日定時：記憶の再編と目次の作り直し。空振り記録を見て目次の説明へ言葉を足す
+- 毎日定時：控え作成、期限切れの完了移行、目次の作り直し。空振り記録を見て目次の説明へ言葉を足す
+- 月1回：記憶の監査（sqlite_memory_index の監査基準）と検索試験（search_test.tsv の語と期待するID）。削除は承認を得てから行う
 
 ## 向いていないもの
 

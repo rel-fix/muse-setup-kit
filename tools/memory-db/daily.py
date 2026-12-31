@@ -25,20 +25,21 @@ for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
 
 c = sqlite3.connect(db)
 # Past-deadline memories move to done and leave the index.
+now = datetime.datetime.now().isoformat(timespec="seconds")  # local naive; SQL 'now' is UTC
 c.execute("UPDATE memories SET status='done' WHERE status='active' AND"
-          " ((deadline IS NOT NULL AND deadline < date('now'))"
-          "  OR (valid_to IS NOT NULL"
-          "      AND valid_to <= strftime('%Y-%m-%dT%H:%M:%S','now')))")
+          " ((deadline IS NOT NULL AND deadline < ?)"
+          "  OR (valid_to IS NOT NULL AND valid_to <= ?))",
+          (datetime.date.today().isoformat(), now))
 c.commit()
 
 lines = ["# MEMORY.md", "",
          "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
-         "本文は `python3 <memory-db>/mem.py get <id>` で読む。", ""]
+         f"本文は `python3 {base / 'mem.py'} get <id>` で読む。", ""]
 cur = ""
 for i, sec, summary in c.execute(
         "SELECT id,section,summary FROM memories WHERE status!='done'"
-        " AND (valid_to IS NULL OR valid_to > strftime('%Y-%m-%dT%H:%M:%S','now'))"
-        " ORDER BY section,id"):
+        " AND (valid_to IS NULL OR valid_to > ?)"
+        " ORDER BY section,id", (now,)):
     if sec != cur:
         cur = sec; lines.append(f"## {sec}")
     lines.append(f"- [{i}] {(summary or '')[:80]}")
