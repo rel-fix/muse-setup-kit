@@ -94,6 +94,25 @@ mem.reorg()
 index_ids = [r[0] for r in mem.index()]
 checks.append(("past deadline leaves index", b not in index_ids and a in index_ids))
 
+# Legacy schema: an older DB has search_misses(q, at) with no created
+# column. Opening it must migrate in place (backfilling created from at)
+# so recording a miss does not fail and old rows are kept.
+import sqlite3
+legacy_db = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+lc = sqlite3.connect(legacy_db)
+lc.execute("CREATE TABLE search_misses(q TEXT, at TEXT DEFAULT (datetime('now')))")
+lc.execute("INSERT INTO search_misses(q, at) VALUES(?, ?)",
+           ("旧形式の空振り", "2026-01-01 00:00:00"))
+lc.commit(); lc.close()
+mem.DB = legacy_db
+mem.search_logged("旧形式でも記録できる空振りxyz")
+legacy_rows = mem.conn().execute(
+    "SELECT q, created FROM search_misses ORDER BY q").fetchall()
+checks.append(("legacy search_misses(q, at) migrates and records misses",
+               ("旧形式の空振り", "2026-01-01 00:00:00") in legacy_rows
+               and any(q == "旧形式でも記録できる空振りxyz" and created
+                       for q, created in legacy_rows)))
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")
