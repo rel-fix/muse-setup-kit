@@ -41,7 +41,7 @@
 
 導入形ごとの配置範囲は次のとおりです。表に無いものは置きません。
 
-| 配置するもの | 最小 | 部分 | 記憶DB移行形 |
+| 配置するもの | 最小 | 完成形 | 記憶DB移行形 |
 |---|---|---|---|
 | 全体ルール（templates/AGENTS.md） | 置く（記憶とスキルの節は既存の方法へ置き換える） | 置く（記憶の節は既存の方法へ置き換える） | 置く |
 | カテゴリファイル | 置く | 置く | 置く |
@@ -55,8 +55,8 @@
 1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリをユーザーの作業に合わせて直す。全体ルール冒頭へ導入形とキットの版を記録し、記憶を取り込む場合は記憶ツールの置き場所も記録する（pathの正本はこの記録）。取り込まない場合は、全体ルールの記憶の節を既存の記憶の検索方法へ置き換える
 2. `templates/agents/category.md` を複製し、場面限定のルールをカテゴリごとに分ける
 3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を直す
-4. 部分／記憶DB移行形だけ：`templates/skill-library/INDEX.md` を索引とし、`skills/` の9件を `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する（よく使うものだけ常駐側のスキル置き場所へ置く）
-5. 部分／記憶DB移行形だけ：`templates/usage.tsv` を `skill-library/usage.tsv`、`templates/missed_openings.tsv` を `skill-library/missed_openings.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダへ置き、全体ルールへ「todoの置き場所：todo.md」と書く（既存のタスク管理を使う場合は「todoの置き場所：既存のタスク管理」と書く）、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く（記憶を取り込む場合だけ）
+4. 完成形／記憶DB移行形だけ：`templates/skill-library/INDEX.md` を索引とし、`skills/` の9件を `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する（よく使うものだけ常駐側のスキル置き場所へ置く）
+5. 完成形／記憶DB移行形だけ：`templates/usage.tsv` を `skill-library/usage.tsv`、`templates/missed_openings.tsv` を `skill-library/missed_openings.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダへ置き、全体ルールへ「todoの置き場所：todo.md」と書く（既存のタスク管理を使う場合は「todoの置き場所：既存のタスク管理」と書く）、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く（記憶を取り込む場合だけ）
 6. 記憶を取り込む場合だけ `tools/memory-db/` を置き、`python3 tools/memory-db/test_mem.py` で動作を確認する（タイムゾーンの確認として `TZ=Asia/Tokyo python3 tools/memory-db/test_mem.py` でも通ること）
 
 ## 3. 記憶を移す
