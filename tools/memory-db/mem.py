@@ -495,7 +495,7 @@ if __name__ == "__main__":
                 print(r[0], r[1], r[2])
         elif cmd == "close":
             if close(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None):
-                print("closed")
+                print("scheduled to close" if len(sys.argv) > 3 else "closed")
             else:
                 print("not found", file=sys.stderr); sys.exit(1)
         elif cmd == "asof":
