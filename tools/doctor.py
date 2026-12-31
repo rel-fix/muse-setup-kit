@@ -17,7 +17,7 @@ import argparse, pathlib, re, sqlite3, sys
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
 parser.add_argument("--form", choices=["minimal", "partial", "full",
-                                       "最小", "部分", "フル"])
+                                       "最小", "部分", "フル", "完成形", "記憶DB移行形"])
 ns = parser.parse_args()
 root = pathlib.Path(ns.root)
 issues, notes = [], []
@@ -32,11 +32,11 @@ usage = root / "skill-library" / "usage.tsv"
 missed = root / "skill-library" / "missed_openings.tsv"
 evaluation = root / "skill-library" / "evaluation_list.md"
 
-form_names = {"最小": "minimal", "部分": "partial", "フル": "full"}
+form_names = {"最小": "minimal", "部分": "partial", "フル": "full", "完成形": "partial", "記憶DB移行形": "full"}
 recorded_form = memory_dir = None
 if agents.exists():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
-    m = re.search(r"導入形[:：]\s*(最小|部分|フル)", text)
+    m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)", text)
     if m:
         recorded_form = form_names[m.group(1)]
     m = re.search(r"記憶ツールの置き場所[:：]\s*([^\s、<]+)", text)
