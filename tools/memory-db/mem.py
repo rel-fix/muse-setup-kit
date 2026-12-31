@@ -365,6 +365,17 @@ def similar(q, limit=10, threshold=0.05):
     return [(docs[i][0], docs[i][1], docs[i][2], float(scores[i]))
             for i in order if scores[i] > threshold]
 
+def search_hybrid(q, limit=10):
+    """FTS first, similar fills the rest; no LIKE fallback (comparison)."""
+    rows = list(search_fts_only(q, limit))
+    seen = {r[0] for r in rows}
+    for r in similar(q, limit):
+        if r[0] not in seen:
+            rows.append(r[:3]); seen.add(r[0])
+        if len(rows) >= limit:
+            break
+    return rows[:limit]
+
 def search(q, limit=10):
     """FTS results first (order unchanged), similar search fills the rest.
     This cannot push an FTS hit out of the list, so it cannot make the
