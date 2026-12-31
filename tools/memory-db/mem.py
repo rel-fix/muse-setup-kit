@@ -2,18 +2,36 @@
 """SQLite memory store: body in DB, MEMORY.md keeps only an index.
 
 Usage:
-  python3 mem.py search "<term>"     # find memories (misses are recorded)
+  python3 mem.py search "<term>"     # FTS first, similar-search fills the rest
+  python3 mem.py similar "<term>"    # char n-gram TF-IDF + SVD similar search
   python3 mem.py get <id>            # print body (records use)
+  python3 mem.py show <id>           # print body with temporal metadata
   python3 mem.py add <section> <summary> <body> [deadline YYYY-MM-DD]
   python3 mem.py update <id> <summary> <body>   # previous version goes to history
+  python3 mem.py supersede <old_id> <section> <summary> <body>
+                                     # close the old fact, add its replacement
+  python3 mem.py close <id> [valid_to]          # end a fact without deleting it
+  python3 mem.py asof <YYYY-MM-DD[THH:MM:SS]> [term]
+                                     # what was believed at that point in time
   python3 mem.py index               # print the index (active/waiting only)
   python3 mem.py count
   python3 mem.py misses              # search terms that found nothing
   python3 mem.py reorg               # move past-deadline memories to done
 
+Temporal facts: valid_from / valid_to say when a fact is (was) true in the
+world (valid_to is the exclusive end; NULL means still true), recorded_at
+says when this version was recorded. Closing or superseding a fact keeps the
+row; it only leaves the current index and current search. `asof` separates
+"believed at time T" (recorded_at <= T and the valid interval covers T,
+including versions kept in history) from the current truth.
+
+Similar search needs numpy only (no model download). Without numpy, search
+falls back to full-text search alone.
+
 The database lives next to this script as memory.db, or at $MEMORY_DB.
 """
-import sqlite3, sys, pathlib, os, datetime
+import sqlite3, sys, pathlib, os, datetime, re, math
+from collections import Counter
 
 DB = pathlib.Path(os.environ.get("MEMORY_DB", pathlib.Path(__file__).parent / "memory.db"))
 
@@ -22,21 +40,48 @@ COLUMNS = {
     "created": "TEXT", "updated": "TEXT",
     "deadline": "TEXT", "status": "TEXT DEFAULT 'active'",
     "source": "TEXT", "uses": "INTEGER DEFAULT 0", "last_used": "TEXT",
+    # Temporal facts (added 2026-12-31): see module docstring.
+    "valid_from": "TEXT", "valid_to": "TEXT", "recorded_at": "TEXT",
 }
+
+HISTORY_COLUMNS = {
+    "memory_id": "INTEGER", "section": "TEXT", "summary": "TEXT",
+    "body": "TEXT", "changed": "TEXT",
+    "valid_from": "TEXT", "valid_to": "TEXT", "recorded_at": "TEXT",
+}
+
+def _ensure_columns(c, table, columns):
+    existing = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+    for name, decl in columns.items():
+        if name not in existing:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    return existing
 
 def conn():
     c = sqlite3.connect(DB)
     cols = ", ".join(f"{k} {v}" for k, v in COLUMNS.items())
     c.execute(f"CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, {cols})")
-    existing = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
-    for name, decl in COLUMNS.items():
-        if name not in existing:
-            c.execute(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
+    _ensure_columns(c, "memories", COLUMNS)
+    # Backfill temporal columns for rows recorded before they existed:
+    # a fact is taken to be valid from, and recorded at, its creation.
+    c.execute("UPDATE memories SET recorded_at=COALESCE(recorded_at, created),"
+              " valid_from=COALESCE(valid_from, created)"
+              " WHERE recorded_at IS NULL OR valid_from IS NULL")
     c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(summary, body, content='memories', content_rowid='id', tokenize='trigram')")
-    c.execute("CREATE TABLE IF NOT EXISTS search_misses(q TEXT, created TEXT DEFAULT (datetime('now')))")
-    c.execute("CREATE TABLE IF NOT EXISTS history(memory_id INTEGER, summary TEXT, body TEXT, changed TEXT DEFAULT (datetime('now')))")
+    c.execute("CREATE TABLE IF NOT EXISTS search_misses(q TEXT, created TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')))")
+    c.execute("CREATE TABLE IF NOT EXISTS history(memory_id INTEGER, summary TEXT, body TEXT, changed TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')))")
+    old_history = _ensure_columns(c, "history", HISTORY_COLUMNS)
+    if "id" in old_history:  # older local schema: history(id, body, at)
+        c.execute("UPDATE history SET memory_id=COALESCE(memory_id, id)")
+        if "at" in old_history:
+            c.execute("UPDATE history SET changed=COALESCE(changed, at),"
+                      " recorded_at=COALESCE(recorded_at, at)")
     c.execute("CREATE TABLE IF NOT EXISTS relations(a INTEGER, b INTEGER, kind TEXT)")
+    c.commit()
     return c
+
+def _now():
+    return datetime.datetime.now().isoformat(timespec="seconds")
 
 def _fts_put(c, rowid, summary, body, old=None):
     if old is not None:
@@ -45,56 +90,202 @@ def _fts_put(c, rowid, summary, body, old=None):
                   (rowid, old[0], old[1]))
     c.execute("INSERT INTO mem_fts(rowid,summary,body) VALUES(?,?,?)", (rowid, summary, body))
 
-def add(section, summary, body, deadline=None, source=None):
-    c = conn(); now = datetime.datetime.now().isoformat(timespec="seconds")
+def add(section, summary, body, deadline=None, source=None,
+        valid_from=None, recorded_at=None):
+    c = conn(); now = _now()
     cur = c.execute(
-        "INSERT INTO memories(section,summary,body,created,updated,deadline,status,source,uses)"
-        " VALUES(?,?,?,?,?,?,'active',?,0)",
-        (section, summary, body, now, now, deadline, source))
+        "INSERT INTO memories(section,summary,body,created,updated,deadline,status,source,uses,"
+        "valid_from,valid_to,recorded_at)"
+        " VALUES(?,?,?,?,?,?,'active',?,0,?,NULL,?)",
+        (section, summary, body, now, now, deadline, source,
+         valid_from or now, recorded_at or now))
     _fts_put(c, cur.lastrowid, summary, body)
     c.commit(); return cur.lastrowid
 
-def update(i, summary, body):
+def update(i, summary, body, valid_from=None):
+    """Replace a fact's text. The previous version is closed into history
+    (valid_to = now), so `asof` before now still returns what was believed."""
     c = conn()
-    old = c.execute("SELECT summary,body FROM memories WHERE id=?", (i,)).fetchone()
+    old = c.execute("SELECT section,summary,body,valid_from,recorded_at"
+                    " FROM memories WHERE id=?", (i,)).fetchone()
     if not old:
         return False
-    c.execute("INSERT INTO history(memory_id,summary,body) VALUES(?,?,?)", (i, old[0], old[1]))
-    now = datetime.datetime.now().isoformat(timespec="seconds")
-    c.execute("UPDATE memories SET summary=?,body=?,updated=? WHERE id=?", (summary, body, now, i))
-    _fts_put(c, i, summary, body, old=old)
+    now = _now()
+    c.execute("INSERT INTO history(memory_id,section,summary,body,changed,valid_from,valid_to,recorded_at)"
+              " VALUES(?,?,?,?,?,?,?,?)",
+              (i, old[0], old[1], old[2], now, old[3], now, old[4]))
+    c.execute("UPDATE memories SET summary=?,body=?,updated=?,recorded_at=?,valid_from=?"
+              " WHERE id=?",
+              (summary, body, now, now, valid_from or old[3], i))
+    _fts_put(c, i, summary, body, old=(old[1], old[2]))
     c.commit(); return True
 
-def search(q, limit=10):
+def close(i, valid_to=None):
+    """End a fact without deleting it: it leaves the index and current
+    search, and stays readable through `asof`."""
+    c = conn(); now = _now()
+    end = valid_to or now
+    cur = c.execute("UPDATE memories SET valid_to=?,"
+                    "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
+                    " WHERE id=? AND valid_to IS NULL",
+                    (end, end, now, now, i))
+    c.commit(); return cur.rowcount > 0
+
+def supersede(old_id, section, summary, body, valid_from=None):
+    """Close an old fact and add its replacement, linked as 'supersedes'."""
+    now = _now(); start = valid_from or now
+    new_id = add(section, summary, body, valid_from=start, recorded_at=now)
+    c = conn()
+    c.execute("UPDATE memories SET valid_to=?,"
+              "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
+              " WHERE id=? AND valid_to IS NULL", (start, start, now, now, old_id))
+    c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,'supersedes')",
+              (new_id, old_id))
+    c.commit(); return new_id
+
+def asof(t, q=None):
+    """Versions believed at time T: recorded by T and valid at T.
+    Current rows and closed versions in history are both considered."""
+    if len(t) == 10:  # date only means the end of that day
+        t += "T23:59:59"
+    c = conn()
+    rows = c.execute(
+        "SELECT id,section,summary,body,valid_from,valid_to,recorded_at FROM memories"
+        " WHERE recorded_at<=? AND (valid_from IS NULL OR valid_from<=?)"
+        " AND (valid_to IS NULL OR valid_to>?)", (t, t, t)).fetchall()
+    rows += c.execute(
+        "SELECT h.memory_id,COALESCE(h.section,m.section),h.summary,h.body,"
+        "h.valid_from,h.valid_to,h.recorded_at FROM history h"
+        " LEFT JOIN memories m ON m.id=h.memory_id"
+        " WHERE h.recorded_at IS NOT NULL AND h.recorded_at<=?"
+        " AND (h.valid_from IS NULL OR h.valid_from<=?)"
+        " AND (h.valid_to IS NULL OR h.valid_to>?)", (t, t, t)).fetchall()
+    if q:
+        rows = [r for r in rows if q in (r[2] or "") or q in (r[3] or "")]
+    return sorted(rows, key=lambda r: (r[0] or 0, r[6] or ""))
+
+_CURRENT = "(m.valid_to IS NULL OR m.valid_to > strftime('%Y-%m-%dT%H:%M:%S','now'))"
+
+def search_fts(q, limit=10):
+    """Full-text search over current facts only (closed facts excluded)."""
     c = conn(); rows = []
     if len(q) >= 3:
         try:
             match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
             rows = c.execute(
                 "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
-                " WHERE mem_fts MATCH ? ORDER BY rank LIMIT ?", (match, limit)).fetchall()
+                f" WHERE mem_fts MATCH ? AND {_CURRENT} ORDER BY rank LIMIT ?",
+                (match, limit)).fetchall()
         except sqlite3.OperationalError:
             rows = []
     if not rows:
         rows = c.execute(
-            "SELECT id,section,summary FROM memories WHERE summary LIKE ? OR body LIKE ? LIMIT ?",
+            "SELECT m.id,m.section,m.summary FROM memories m"
+            f" WHERE {_CURRENT} AND (m.summary LIKE ? OR m.body LIKE ?) LIMIT ?",
             (f"%{q}%", f"%{q}%", limit)).fetchall()
     if not rows and len(q) >= 4:
         parts = [q[i:i + 3] for i in range(0, len(q) - 2, 3)]
-        cond = " OR ".join(["body LIKE ?"] * len(parts))
-        score = " + ".join(["(body LIKE ?)"] * len(parts))
+        cond = " OR ".join(["m.body LIKE ?"] * len(parts))
+        score = " + ".join(["(m.body LIKE ?)"] * len(parts))
         rows = c.execute(
-            f"SELECT id,section,summary FROM memories WHERE {cond} ORDER BY ({score}) DESC LIMIT ?",
+            f"SELECT m.id,m.section,m.summary FROM memories m WHERE {_CURRENT}"
+            f" AND ({cond}) ORDER BY ({score}) DESC LIMIT ?",
             [f"%{x}%" for x in parts] * 2 + [limit]).fetchall()
+    return rows
+
+# --- Similar search: character n-gram TF-IDF + SVD (numpy only) ---
+# Measured 2026-12-31 on 103 memories: summary weighted x3, n=2..3,
+# min_df=1, 64 dimensions. Hybrid (FTS first, similar fills) kept the
+# original 8/8 search test and raised paraphrase cases from 10/16 to 15/16.
+_sim_cache = {}
+
+def _grams(text):
+    t = re.sub(r"\s+", "", (text or "").lower())
+    return [t[i:i + n] for n in (2, 3) for i in range(len(t) - n + 1)]
+
+def similar(q, limit=10, threshold=0.05):
+    """Return [(id, section, summary, score)] by TF-IDF+SVD similarity.
+    Empty when numpy is unavailable or the query shares no n-grams."""
+    try:
+        import numpy as np
+    except ImportError:
+        return []
+    c = conn()
+    stamp = c.execute("SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MAX(updated),'')"
+                      " FROM memories").fetchone()
+    if _sim_cache.get("stamp") != stamp or _sim_cache.get("db") != str(DB):
+        docs = c.execute(
+            "SELECT m.id,m.section,m.summary,m.body FROM memories m"
+            f" WHERE {_CURRENT}").fetchall()
+        if not docs:
+            return []
+        doc_grams = [_grams(((s or "") + " ") * 3 + (b or ""))
+                     for _, _, s, b in docs]
+        df = Counter()
+        for g in doc_grams:
+            df.update(set(g))
+        vocab = {g: i for i, g in enumerate(df)}
+        idf = np.array([math.log((1 + len(docs)) / (1 + df[g])) + 1
+                        for g in vocab])
+
+        def vec(grams):
+            v = np.zeros(len(vocab))
+            for x, n in Counter(x for x in grams if x in vocab).items():
+                v[vocab[x]] = (1 + math.log(n)) * idf[vocab[x]]
+            return v
+
+        X = np.array([vec(g) for g in doc_grams])
+        k = min(64, min(X.shape) - 1) if min(X.shape) > 1 else 0
+        if k > 0:
+            U, S, Vt = np.linalg.svd(X, full_matrices=False)
+            D = U[:, :k] * S[:k]
+        else:
+            Vt, D = None, X
+        D = D / np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-9)
+        _sim_cache.update(stamp=stamp, db=str(DB), docs=docs, vocab=vocab,
+                          idf=idf, Vt=Vt, k=k, D=D, vec=vec)
+    vec, Vt, k, D, docs = (_sim_cache["vec"], _sim_cache["Vt"],
+                           _sim_cache["k"], _sim_cache["D"], _sim_cache["docs"])
+    v = vec(_grams(q))
+    if not v.any():
+        return []
+    qd = v @ Vt[:k].T if k > 0 else v
+    norm = np.linalg.norm(qd)
+    if norm == 0:
+        return []
+    scores = D @ (qd / norm)
+    order = np.argsort(-scores)[:limit]
+    return [(docs[i][0], docs[i][1], docs[i][2], float(scores[i]))
+            for i in order if scores[i] > threshold]
+
+def search(q, limit=10):
+    """FTS results first (order unchanged), similar search fills the rest.
+    This cannot push an FTS hit out of the list, so it cannot make the
+    existing search test worse; it only adds paraphrase matches."""
+    rows = search_fts(q, limit)
+    if len(rows) < limit:
+        seen = {r[0] for r in rows}
+        for r in similar(q, limit):
+            if r[0] not in seen:
+                rows.append(r[:3]); seen.add(r[0])
+            if len(rows) >= limit:
+                break
     return rows
 
 def get(i):
     return conn().execute(
         "SELECT id,section,summary,body,updated FROM memories WHERE id=?", (i,)).fetchone()
 
+def show(i):
+    return conn().execute(
+        "SELECT id,section,summary,body,valid_from,valid_to,recorded_at,status,deadline"
+        " FROM memories WHERE id=?", (i,)).fetchone()
+
 def index():
     return conn().execute(
-        "SELECT id,section,summary FROM memories WHERE status!='done' ORDER BY section,id").fetchall()
+        "SELECT id,section,summary FROM memories"
+        " WHERE status!='done' AND (valid_to IS NULL OR valid_to > strftime('%Y-%m-%dT%H:%M:%S','now'))"
+        " ORDER BY section,id").fetchall()
 
 def touch(i):
     c = conn()
@@ -103,14 +294,18 @@ def touch(i):
 
 def reorg():
     c = conn()
-    c.execute("UPDATE memories SET status='done' WHERE deadline IS NOT NULL"
-              " AND deadline < date('now') AND status='active'")
+    c.execute("UPDATE memories SET status='done' WHERE status='active' AND"
+              " ((deadline IS NOT NULL AND deadline < date('now'))"
+              "  OR (valid_to IS NOT NULL"
+              "      AND valid_to <= strftime('%Y-%m-%dT%H:%M:%S','now')))")
     c.commit()
     return c.execute("SELECT status,COUNT(*) FROM memories GROUP BY status").fetchall()
 
 def search_logged(q, limit=10):
     rows = search(q, limit)
-    if not rows:
+    # A miss means full-text search found nothing, even if similar search
+    # filled the list: that is the signal that wording needs absorbing.
+    if not search_fts(q, 1):
         c = conn(); c.execute("INSERT INTO search_misses(q) VALUES(?)", (q,)); c.commit()
     return rows
 
@@ -123,10 +318,21 @@ if __name__ == "__main__":
     if cmd == "search":
         for r in search_logged(sys.argv[2]):
             print(r[0], r[1], (r[2] or "")[:100])
+    elif cmd == "similar":
+        for r in similar(sys.argv[2]):
+            print(r[0], r[1], f"{r[3]:.3f}", (r[2] or "")[:100])
     elif cmd == "get":
         r = get(int(sys.argv[2]))
         if r:
             touch(int(sys.argv[2])); print(r[3])
+        else:
+            print("not found")
+    elif cmd == "show":
+        r = show(int(sys.argv[2]))
+        if r:
+            print(f"id={r[0]} section={r[1]} status={r[7]} deadline={r[8]}")
+            print(f"valid_from={r[4]} valid_to={r[5]} recorded_at={r[6]}")
+            print(r[2]); print(r[3])
         else:
             print("not found")
     elif cmd == "add":
@@ -134,6 +340,14 @@ if __name__ == "__main__":
                   deadline=sys.argv[5] if len(sys.argv) > 5 else None))
     elif cmd == "update":
         print("updated" if update(int(sys.argv[2]), sys.argv[3], sys.argv[4]) else "not found")
+    elif cmd == "supersede":
+        print(supersede(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]))
+    elif cmd == "close":
+        print("closed" if close(int(sys.argv[2]),
+                                 sys.argv[3] if len(sys.argv) > 3 else None) else "not found")
+    elif cmd == "asof":
+        for r in asof(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None):
+            print(r[0], r[1], f"valid={r[4]}..{r[5]} recorded={r[6]}", (r[2] or "")[:80])
     elif cmd == "index":
         for r in index():
             print(f"- [{r[0]}] {r[1]}: {(r[2] or '')[:80]}")

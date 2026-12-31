@@ -25,8 +25,10 @@ for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
 
 c = sqlite3.connect(db)
 # Past-deadline memories move to done and leave the index.
-c.execute("UPDATE memories SET status='done' WHERE deadline IS NOT NULL"
-          " AND deadline < date('now') AND status='active'")
+c.execute("UPDATE memories SET status='done' WHERE status='active' AND"
+          " ((deadline IS NOT NULL AND deadline < date('now'))"
+          "  OR (valid_to IS NOT NULL"
+          "      AND valid_to <= strftime('%Y-%m-%dT%H:%M:%S','now')))")
 c.commit()
 
 lines = ["# MEMORY.md", "",
@@ -34,7 +36,9 @@ lines = ["# MEMORY.md", "",
          "本文は `python3 <memory-db>/mem.py get <id>` で読む。", ""]
 cur = ""
 for i, sec, summary in c.execute(
-        "SELECT id,section,summary FROM memories WHERE status!='done' ORDER BY section,id"):
+        "SELECT id,section,summary FROM memories WHERE status!='done'"
+        " AND (valid_to IS NULL OR valid_to > strftime('%Y-%m-%dT%H:%M:%S','now'))"
+        " ORDER BY section,id"):
     if sec != cur:
         cur = sec; lines.append(f"## {sec}")
     lines.append(f"- [{i}] {(summary or '')[:80]}")
