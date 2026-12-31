@@ -45,8 +45,9 @@ counts = mem_tool.reorg()
 imp = pathlib.Path(os.environ.get("MEMORY_IMPORT", base / "memory_import.tsv"))
 if imp.exists():
     seen = {(r[0], r[1]) for r in c.execute("SELECT summary, body FROM memories")}
+    seen |= {(r[0], r[1]) for r in c.execute("SELECT summary, body FROM history")} if c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='history'").fetchone() else set()
     for line in imp.read_text(encoding="utf-8").splitlines():
-        if "\t" not in line or line.startswith("#secret"):
+        if "\t" not in line or "#secret" in line:
             continue
         summary, body = line.split("\t", 1)
         if (summary, body) not in seen:
