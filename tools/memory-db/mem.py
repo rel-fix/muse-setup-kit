@@ -442,7 +442,7 @@ def one_line(text, limit=80):
 def index():
     return conn().execute(
         "SELECT id,section,summary FROM memories"
-        " WHERE status!='done' AND (valid_to IS NULL OR valid_to > ?)"
+        " WHERE status IN ('active','waiting') AND (valid_to IS NULL OR valid_to > ?)"
         " AND (valid_from IS NULL OR valid_from <= ?)"
         " ORDER BY section,id", (_now(), _now())).fetchall()
 
@@ -471,6 +471,9 @@ def reorg():
     for i in ids:
         c.execute("UPDATE memories SET status='done',updated=? WHERE id=?", (now, i))
     c.commit()
+    unknown = c.execute("SELECT id,status FROM memories WHERE status IS NULL OR status NOT IN ('active','waiting','done')").fetchall()
+    if unknown:
+        print("unknown status (not expired):", unknown)
     if ids:
         print("expired to done:", ids)
     return c.execute("SELECT status,COUNT(*) FROM memories GROUP BY status").fetchall()

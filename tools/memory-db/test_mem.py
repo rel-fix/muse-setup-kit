@@ -96,6 +96,10 @@ checks.append(("past deadline leaves index", b not in index_ids and a in index_i
 w2 = mem.add("s", "期限切れ待ち", "x", deadline="2000-01-01", status="waiting")
 w3 = mem.add("s", "期限前待ち", "x", deadline="2999-01-01", status="waiting")
 mem.reorg()
+w4 = mem.add("s", "valid_to経過待ち", "x", status="waiting")
+mem.close(w4, valid_to="2000-01-01")
+mem.reorg()
+checks.append(("waiting past valid_to expires", mem.show(w4)[7] == "done"))
 checks.append(("waiting past deadline expires, future stays",
                mem.show(w2)[7] == "done" and mem.show(w3)[7] == "waiting"))
 

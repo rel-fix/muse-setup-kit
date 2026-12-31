@@ -63,7 +63,7 @@ python3 tools/memory-db/mem.py index
 ## 4. 毎日定時の処理を設置する
 
 記憶を取り込む場合だけ行う。
-- `tools/memory-db/daily.py` を毎日定時に回す。控え作成、期限切れとvalid_to経過分の完了移行、目次の作り直しを行う。消す前に控えを取る
+- `tools/memory-db/daily.py` を毎日定時に回す。控え作成、期限切れとvalid_to経過分（activeとwaiting）の完了移行、目次の作り直しを行う。消す前に控えを取る
 - systemdの場合は `tools/memory-db/systemd/` の雛形を使い、パスと時刻を環境に合わせて直す
 - 設置後に1回手で実行し、控えと目次が作られることを確認する
 - 目次の同期：daily.py は既定でツールと同じフォルダの `MEMORY_index.md` を作る。常駐の目次ファイル（MEMORY.md）へ反映するには、環境変数 `MEMORY_INDEX` に目次ファイルのパスを指定して daily.py を回すか、生成された `MEMORY_index.md` の内容を目次ファイルへ写す定期処理を置く。どちらか1つに決めて全体ルールへ書く。本文が目次へ書き足されていたら、データベースへ移して目次だけに戻す

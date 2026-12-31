@@ -10,14 +10,14 @@
 
 記憶のデータベース管理は段階導入です。記憶が少ないうちは既存の記憶のまま始め、増えて目次が常駐文脈を圧迫し始めたら移行を検討します。
 
-記憶をデータベースで管理する仕組みは他にもあります。ここでは、常駐文脈を少なく保つ運用の形として、ルールやスキル、委任や定期ジョブの手順、冪等性や足す前に引くといった運用原則と合わせてまとめています。
+記憶をデータベースで管理する仕組みは他にもあります。ここでは、常駐文脈を少なく保つ運用の形として、ルールやスキル、委任や定期ジョブの手順、冪等性、足す前に引く、旧経路の削除、境界での検証、委任の予算といった運用原則と合わせてまとめています。
 
 ## 同梱するもの
 
 <table>
 <thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
 <tbody>
-<tr><td>記憶の持ち場</td><td>記憶が増えたら移行を検討する段階導入。本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れの完了移行・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
+<tr><td>記憶の持ち場</td><td>記憶が増えたら移行を検討する段階導入。本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れ（activeとwaiting）の完了移行・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
 <tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。宣言は入口点検表の段階に従う</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/agents/category.md">templates/agents/category.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 <tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を入口点検表の宣言の段階で宣言する</td><td><a href="templates/skill-library/INDEX.md">templates/skill-library/INDEX.md</a></td></tr>
 <tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td><a href="skills/skill-intake-review/SKILL.md">skill-intake-review</a></td></tr>
@@ -37,7 +37,7 @@
 <thead><tr><th width="24%">対象</th><th width="38%">形</th><th width="38%">置き場所</th></tr></thead>
 <tbody>
 <tr><td>スキル取り込みの機械検査</td><td>仕様適合と既知パターンの最初の検査（MIT）</td><td><a href="https://github.com/Anas912847/skillcheck">Anas912847/skillcheck</a></td></tr>
-<tr><td>スキルのセキュリティ監査</td><td>難読化や外部送信などの証拠付き判定とスコア</td><td><a href="https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall">thiennhant95/skill-firewall</a></td></tr>
+<tr><td>スキルのセキュリティ監査</td><td>難読化や外部送信などの証拠付き判定とスコア（ライセンス未確認）</td><td><a href="https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall">thiennhant95/skill-firewall</a></td></tr>
 <tr><td>指示ファイルの走査</td><td>秘密情報の混入、注入、広すぎる権限の検出（Apache-2.0）</td><td><a href="https://github.com/cachly-dev/agent-rules-audit">cachly-dev/agent-rules-audit</a></td></tr>
 </tbody>
 </table>
@@ -63,7 +63,7 @@
 - 作業開始時：入口点検表で分類し、記憶とスキルを場面を表す語で検索する。宣言は段階化する（軽い進め方は宣言なし、通常作業は分類・検索語と結果・開いたカテゴリファイルを1行、外部作用や不可逆な作業だけ全項目。判定の正本は入口点検表）
 - スキルを取り込むとき：精査4点を確認し、既存の似たスキルと照合してから置き場所を決める（[skill-intake-review](skills/skill-intake-review/SKILL.md)）
 - 使ったスキルは使用記録へ残し、使われていないものは置き場所と索引を見直す
-- 毎日定時（記憶を取り込んだ場合）：控え作成、期限切れとvalid_to経過分の完了移行、目次の作り直し（[docs/memory-db.md](docs/memory-db.md)）。空振り記録を見て目次の説明へ言葉を足す
+- 毎日定時（記憶を取り込んだ場合）：控え作成、期限切れとvalid_to経過分（activeとwaiting）の完了移行、目次の作り直し（[docs/memory-db.md](docs/memory-db.md)）。空振り記録を見て目次の説明へ言葉を足す
 - 月1回：記憶を取り込んだ場合は記憶の監査（[sqlite_memory_index](skills/sqlite_memory_index/SKILL.md) の監査基準）と検索試験（search_test.tsv の語と期待するID）。削除は承認を得てから行う。取り込んでいない場合は、目次が常駐文脈を圧迫していないか、検索の空振りが増えていないか、記憶が手で見直せない量になっていないかを確認し、移行を検討する
 - キットの更新：適用した版（コミットまたは取得日）を記録しておき、更新時は差分だけを1ファイルずつ当て、個人の値と環境固有の直しを残す。手順は[SETUP.md](SETUP.md)の「キットを更新する」
 
