@@ -21,11 +21,10 @@
 <tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。開いたファイル名を宣言する</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/agents/category.md">templates/agents/category.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 <tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を宣言する</td><td><a href="templates/skill-library/INDEX.md">templates/skill-library/INDEX.md</a></td></tr>
 <tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td><a href="skills/skill-intake-review/SKILL.md">skill-intake-review</a></td></tr>
-<tr><td>文脈の節約</td><td>新しい作業・使用量65％超・大きな作業の前に、分ける／移る／委任する提案を出す。判定の正本は templates/AGENTS.md、入口点検表は短い判定質問だけを持つ</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
-<tr><td>スクリプト化</td><td>同じ手順3回以上の見込み・対象10件以上・大きな一覧／ログは、1件で判定を確定してスクリプト化し、件数・失敗・結論だけ読む。判定の正本は templates/AGENTS.md</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
+<tr><td>文脈の節約とスクリプト化</td><td>新しい作業・使用量65％超・大きな作業の前に、分ける／移る／委任する提案を出す。同じ手順3回以上の見込み・対象10件以上・大きな一覧／ログは、1件で判定を確定してスクリプト化し、件数・失敗・結論だけ読む。判定の正本は templates/AGENTS.md、入口点検表は短い判定質問だけを持つ</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
 <tr><td>参照知識の使い方</td><td>置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける</td><td><a href="skills/reference_use/SKILL.md">reference_use</a></td></tr>
 <tr><td>運用の手順</td><td>委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証</td><td><a href="skills/delegate_with_fixed_completion_conditions/SKILL.md">delegate_with_fixed_completion_conditions</a><br><a href="skills/confirm_scope_before_building_structural_change/SKILL.md">confirm_scope_before_building_structural_change</a><br><a href="skills/check_primary_source_before_stating_cause/SKILL.md">check_primary_source_before_stating_cause</a><br><a href="skills/budget_shared_quota_for_periodic_jobs/SKILL.md">budget_shared_quota_for_periodic_jobs</a><br><a href="skills/verify_through_the_consumer_path/SKILL.md">verify_through_the_consumer_path</a></td></tr>
-<tr><td>案の出し方</td><td>思いつきを並べない。効果が測れるか、手間に対して使う場面があるかを添える。良い案が思いつかないならそう言う</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a></td></tr>
+<tr><td>書き方と記録</td><td>例は環境の実例をそのまま入れず一般的な言い方へ直す。案は思いつきを並べず、効果が測れるか、手間に対して使う場面があるかを添える。ルールは出所を分け、曖昧さの削除を全面禁止や例外の新造にしない</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 </tbody>
 </table>
 
@@ -56,30 +55,15 @@
 
 前提はPython 3です。記憶のツールは標準ライブラリのみで動き、類似検索だけ任意でnumpyを使います（無ければ全文検索のみに戻ります）。
 
-1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリを自分の作業に合わせて直す。`<memory-db>` はツールを置いたフォルダに置き換える
-2. `templates/agents/category.md` を複製し、場面限定のルールを入れる
-3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を自分のスキルに合わせて直す
-4. `templates/skill-library/INDEX.md` を索引とし、場面限定スキルを `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する。`skills/` の9件も同じ形で置く（よく使うものだけ常駐側のスキル置き場所へ）。あわせて `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く
-5. 記憶のツールの動作を確認し、最初の記憶を入れる
-
-```bash
-python3 tools/memory-db/test_mem.py
-python3 tools/memory-db/mem.py add "進行中" "最初の記憶" "本文をここに書く"
-python3 tools/memory-db/mem.py search "記憶"
-python3 tools/memory-db/mem.py index
-```
-
-6. 毎日定時に `tools/memory-db/daily.py` を回す（控え作成、期限切れの完了移行、目次の作り直し。消す前に控えを取る）。systemdタイマーの雛形は `tools/memory-db/systemd/` にあります
-
-個人の値や環境固有の内容は雛形へ入れず、実行時の参照にしてください。状態や説明の自動判定は誤判定が多いため、手で付けるものだけにします。記憶データベース本体と控えは公開リポジトリへ入れないでください（.gitignore 済み）。
+手順の正本は[SETUP.md](SETUP.md)です。概要は、全体ルールとカテゴリファイル、入口点検表、スキルの索引と置き場所、記憶のツールを配置し、毎日定時の処理と月1回の監査を設置して、配線を確認する形です。個人の値や環境固有の内容は雛形へ入れず、実行時の参照にしてください。状態や説明の自動判定は誤判定が多いため、手で付けるものだけにします。記憶データベース本体と控えは公開リポジトリへ入れないでください（.gitignore 済み）。
 
 ## 運用
 
 - 作業開始時：入口点検表で分類し、記憶とスキルを場面を表す語で検索し、語と結果、開いたカテゴリファイル名を宣言する
 - スキルを取り込むとき：精査4点を確認し、既存の似たスキルと照合してから置き場所を決める（[skill-intake-review](skills/skill-intake-review/SKILL.md)）
 - 使ったスキルは使用記録へ残し、使われていないものは置き場所と索引を見直す
-- 毎日定時：控え作成、期限切れの完了移行、目次の作り直し。空振り記録を見て目次の説明へ言葉を足す
-- 月1回：記憶の監査（sqlite_memory_index の監査基準）と検索試験（search_test.tsv の語と期待するID）。削除は承認を得てから行う
+- 毎日定時：控え作成、期限切れとvalid_to経過分の完了移行、目次の作り直し（[docs/memory-db.md](docs/memory-db.md)）。空振り記録を見て目次の説明へ言葉を足す
+- 月1回：記憶の監査（[sqlite_memory_index](skills/sqlite_memory_index/SKILL.md) の監査基準）と検索試験（search_test.tsv の語と期待するID）。削除は承認を得てから行う
 - キットの更新：適用した版（コミットまたは取得日）を記録しておき、更新時は差分だけを1ファイルずつ当て、個人の値と環境固有の直しを残す。手順は[SETUP.md](SETUP.md)の「キットを更新する」
 
 ## 向いていないもの

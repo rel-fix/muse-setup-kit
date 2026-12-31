@@ -3,6 +3,7 @@
 新しいAIエージェント環境へ muse-setup-kit を入れる手順です。配置前に計画とファイル一覧をユーザーへ提示し、承認を得てから実施してください。個人の値や環境固有の内容は、ユーザーに聞いてから入れてください。既存ファイルがある場合は上書きせず、差分を提示してください。
 
 ## 1. 環境を確認する
+- 前提はPython 3。記憶のツールは標準ライブラリのみで動き、類似検索だけ任意でnumpyを使う（無ければ全文検索のみに戻る）
 - 全体ルール（AGENTS.md等）をどこに置けば常駐として読まれるか
 - スキルをどう登録すれば場面で開かれるか。索引から引く仕組みがあるか
 - 毎日定時の処理を何で回せるか（タイマー、cron、定期タスク等）
@@ -12,7 +13,7 @@
 1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリをユーザーの作業に合わせて直す。`<memory-db>` はツールを置いたフォルダに置き換える
 2. `templates/agents/category.md` を複製し、場面限定のルールをカテゴリごとに分ける
 3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を直す
-4. `templates/skill-library/INDEX.md` を索引とし、`skills/` の9件を `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する（よく使うものだけ常駐側のスキル置き場所へ置く。置き場所の決め方はREADMEと揃える）
+4. `templates/skill-library/INDEX.md` を索引とし、`skills/` の9件を `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する（よく使うものだけ常駐側のスキル置き場所へ置く）
 5. `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ（既存のタスク管理を使う場合はその置き場所を全体ルールへ書く）、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く
 6. `tools/memory-db/` を置き、`python3 tools/memory-db/test_mem.py` で動作を確認する（タイムゾーンの確認として `TZ=Asia/Tokyo python3 tools/memory-db/test_mem.py` でも通ること）
 
@@ -20,9 +21,16 @@
 - 既存の記憶がある場合は、本文をデータベースへ入れ、目次ファイル（MEMORY.md）には検索IDと1行の説明だけを残す
 - 移行前の目次ファイルは控えを残す
 - 説明は対象＋状態＋期限の形で書く
+- 既存の記憶が無い場合は、最初の記憶を入れて検索と目次を確認する
+
+```bash
+python3 tools/memory-db/mem.py add "進行中" "最初の記憶" "本文をここに書く"
+python3 tools/memory-db/mem.py search "記憶"
+python3 tools/memory-db/mem.py index
+```
 
 ## 4. 毎日定時の処理を設置する
-- `tools/memory-db/daily.py` を毎日定時に回す。控え作成、期限切れの完了移行、目次の作り直しを行う
+- `tools/memory-db/daily.py` を毎日定時に回す。控え作成、期限切れとvalid_to経過分の完了移行、目次の作り直しを行う。消す前に控えを取る
 - systemdの場合は `tools/memory-db/systemd/` の雛形を使い、パスと時刻を環境に合わせて直す
 - 設置後に1回手で実行し、控えと目次が作られることを確認する
 - 目次の同期：daily.py は既定でツールと同じフォルダの `MEMORY_index.md` を作る。常駐の目次ファイル（MEMORY.md）へ反映するには、環境変数 `MEMORY_INDEX` に目次ファイルのパスを指定して daily.py を回すか、生成された `MEMORY_index.md` の内容を目次ファイルへ写す定期処理を置く。どちらか1つに決めて全体ルールへ書く。本文が目次へ書き足されていたら、データベースへ移して目次だけに戻す

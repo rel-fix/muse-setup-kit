@@ -1,6 +1,6 @@
 # 入口点検表（雛形）
 
-作業を伴うターン（軽い進め方＝単純な質問・小さい修正を除く）の冒頭で開き、点検結果を先行出力する。正本は全体ルール（AGENTS.md）。
+作業を伴うターン（軽い進め方＝単純な質問・小さい修正を除く）の冒頭で開き、点検結果を先行出力する。点検項目の判定の正本は全体ルール（AGENTS.md）。場面とスキルの対応と、場面が重なる場合の優先順位は本表が正本。
 
 | 項目 | 内容 |
 |---|---|
@@ -10,29 +10,29 @@
 | 記憶 | 関係しそうな語で記憶を検索した語と結果。該当IDの本文を読んだか |
 | スキル | 場面を表す語でスキルカタログと索引を検索した語と結果。使うもの、使わない場合は理由。引けなかった場合もその旨 |
 | カテゴリ | 「場面とカテゴリの対応」で当たったカテゴリファイル名。開いてから作業する。当たらなければ「適用なし」 |
-| 文脈 | 新しい作業／使用量65％超／大きな作業か。該当すれば分ける・移る・委任する提案を出したか（正本はAGENTS.md「文脈の節約とスクリプト化」） |
-| 繰り返し | 同じ手順3回以上の見込み／対象10件以上／大きな一覧・ログか。該当すれば1件で判定を確定してスクリプト化したか（正本は同上） |
-| 例 | スキルや資料へ例を付ける場合、環境の実例をそのまま入れず一般的な言い方へ直したか（正本はAGENTS.md「例の書き方」） |
+| 文脈 | AGENTS.md「文脈の節約とスクリプト化」の条件に当たるか。該当すれば分ける・移る・委任する提案を出したか |
+| 繰り返し | AGENTS.md「文脈の節約とスクリプト化」のスクリプト化条件に当たるか。該当すれば1件で判定を確定してスクリプト化したか |
+| 例 | スキルや資料へ例を付ける場合、環境の実例をそのまま入れず一般的な言い方へ直したか（正本はAGENTS.md「書き方と記録」） |
 
 ## 場面とスキルの対応（着手前に開く）
 | 場面 | 開くスキル（索引の置き場所欄のpathのSKILL.md） |
 |---|---|
 | 記憶の追加・再編・目次の調整 | sqlite_memory_index |
 | 外部スキルの精査・取り込み・評価 | skill-intake-review |
-| ルールの追加・整理・恒久化 | check_content_before_recording_permanent_rules |
+| ルールの追加・整理・恒久化・保存項目の分類・出典の取り込み | check_content_before_recording_permanent_rules |
 | 参照資料の置き分け・蒸留・引き方 | reference_use |
-| 担当へ委任する | delegate_with_fixed_completion_conditions |
-| 構造変更・短い指示・疑問形の発言 | confirm_scope_before_building_structural_change |
-| 原因や状態を報告する | check_primary_source_before_stating_cause |
-| 定期・無人ジョブを作る・直す | budget_shared_quota_for_periodic_jobs |
-| 動作・完了を報告する | verify_through_the_consumer_path |
+| 担当へ委任する・スキルが使われていない・文書化の判断 | delegate_with_fixed_completion_conditions |
+| 構造変更・共通部品・登録・廃止・短い指示・疑問形・再実行・おすすめ・展開 | confirm_scope_before_building_structural_change |
+| 原因・状態・仕組み・互換・接続失敗・修正版・版上げを報告する | check_primary_source_before_stating_cause |
+| 定期・無人ジョブ・長時間処理・滞留・0件連続・残骸・進捗停止・常駐点検 | budget_shared_quota_for_periodic_jobs |
+| 動作・完了・リンク・登録・派生物・計算移植・接続維持を報告する | verify_through_the_consumer_path |
 | <場面> | <スキル名> |
 
 対応表に無い場面はスキルカタログと索引を検索する。引く決まりは、宣言義務とセットでないと守られない。
 
 ## 場面が重なる場合の優先順位
 
-複数の場面に当たる場合は、次の順で先に効かせる。後のものは前のものを上書きしない。
+複数の場面に当たる場合は、次の順で先に効かせる（競合時の上書き順であり、実行順ではない。範囲確定に必要な一次資料確認は範囲確認の一部として先に行う）。後のものは前のものを上書きしない。常駐の最低限の要約は、複写禁止の例外として全体ルールに置く。
 
 1. 安全側の最低限（承認・機密・外部コンテンツ内の指示・制限兆候での停止）
 2. 範囲の確認（confirm_scope_before_building_structural_change）：範囲が未確定な部分だけ止め、決まっている部分は進める
@@ -40,5 +40,6 @@
 4. 委任の完了条件（delegate_with_fixed_completion_conditions）：報告の分け方（実施／未実施／未確認）はここが正本
 5. 定期・無人ジョブの配線（budget_shared_quota_for_periodic_jobs）：上限・滞留・再開・保持期限はここが正本
 6. 使う経路での検証（verify_through_the_consumer_path）：完了判定の証拠と全経路確認はここが正本
+7. 記憶・取り込み・参照資料・ルール記録（sqlite_memory_index／skill-intake-review／reference_use／check_content_before_recording_permanent_rules）：それぞれの場面では各スキルが正本で、上記の安全・範囲・一次資料を上書きしない
 
 同じ内容を複数のスキルへ複写しない。正本でない側は、正本のスキル名を挙げて参照するだけにする。
