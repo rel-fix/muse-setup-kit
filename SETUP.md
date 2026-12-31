@@ -9,11 +9,11 @@
 - 既存の記憶、ルール、スキルがどこにあるか。量はどれくらいか
 
 ## 2. 配置する
-1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリをユーザーの作業に合わせて直す。`<memory-db>` は道具を置いたフォルダに置き換える
+1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリをユーザーの作業に合わせて直す。`<memory-db>` はツールを置いたフォルダに置き換える
 2. `templates/agents/category.md` を複製し、場面限定のルールをカテゴリごとに分ける
 3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を直す
 4. `templates/skill-library/INDEX.md` を索引とし、`skills/` の9件を `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する（よく使うものだけ常駐側のスキル置き場所へ置く。置き場所の決め方はREADMEと揃える）
-5. `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ（既存のタスク管理を使う場合はその置き場所を全体ルールへ書く）、`templates/search_test.tsv` を記憶の道具と同じフォルダへ置く
+5. `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ（既存のタスク管理を使う場合はその置き場所を全体ルールへ書く）、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く
 6. `tools/memory-db/` を置き、`python3 tools/memory-db/test_mem.py` で動作を確認する（タイムゾーンの確認として `TZ=Asia/Tokyo python3 tools/memory-db/test_mem.py` でも通ること）
 
 ## 3. 記憶を移す
@@ -25,7 +25,7 @@
 - `tools/memory-db/daily.py` を毎日定時に回す。控え作成、期限切れの完了移行、目次の作り直しを行う
 - systemdの場合は `tools/memory-db/systemd/` の雛形を使い、パスと時刻を環境に合わせて直す
 - 設置後に1回手で実行し、控えと目次が作られることを確認する
-- 目次の同期：daily.py は既定で道具と同じフォルダの `MEMORY_index.md` を作る。常駐の目次ファイル（MEMORY.md）へ反映するには、環境変数 `MEMORY_INDEX` に目次ファイルのパスを指定して daily.py を回すか、生成された `MEMORY_index.md` の内容を目次ファイルへ写す定期処理を置く。どちらか1つに決めて全体ルールへ書く。本文が目次へ書き足されていたら、データベースへ移して目次だけに戻す
+- 目次の同期：daily.py は既定でツールと同じフォルダの `MEMORY_index.md` を作る。常駐の目次ファイル（MEMORY.md）へ反映するには、環境変数 `MEMORY_INDEX` に目次ファイルのパスを指定して daily.py を回すか、生成された `MEMORY_index.md` の内容を目次ファイルへ写す定期処理を置く。どちらか1つに決めて全体ルールへ書く。本文が目次へ書き足されていたら、データベースへ移して目次だけに戻す
 - 月1回の監査：毎月1回（例：月初）の定期タスク／タイマーを置き、sqlite_memory_index の監査基準で記憶を見直し、分類別の件数と削除候補（承認待ち）を報告する。あわせて search_test.tsv の語で検索試験を行い、期待するIDが上位5件に入るか確かめる
 
 ## 5. 配線を確認する
@@ -33,6 +33,17 @@
 - スキルを使ったら使用記録へ日付・名前・場面を残す形になっているか
 - 検索試験：search_test.tsv の語で期待するIDが上位5件に入るか。よく引く語と、言い回しを変えた語の両方を残す
 - 完了報告では、配置したもの、確認したもの、未確認のものを分けて書く
+
+## 6. キットを更新する（既に適用した環境へ差分を入れる）
+
+キット側が更新されたら、丸ごと上書きせず、差分だけを取り込む。
+
+1. 取り込んだ版を記録しておく：適用時に、キットのコミット（または取得日）を全体ルールか記憶へ1行残す。更新時はその版から最新までの差分（変更ファイル一覧と内容）を確認する
+2. 差分を分ける：雛形（templates/）・スキル（skills/）・ツール（tools/）・説明（README／SETUP／docs）に分け、自分の環境で直した箇所（カテゴリ名、置き場所、個人の値）と重なる分を先に洗う
+3. 控えを取る：置き換えるファイルは日付付きで控えを残し、戻せる形にする。記憶データベース本体は更新対象に含めない
+4. 1ファイルずつ当てる：個人の値や環境固有の直しは残し、キット側の変更だけを取り込む。判断が割れる箇所は、どちらを残すかと理由を記録する
+5. 確かめる：`python3 tools/memory-db/test_mem.py` と検索試験（search_test.tsv の語と期待するID）を回し、入口点検表の対応表と索引のpathが実在するか照合する
+6. 記録する：取り込んだ版（コミットまたは取得日）と、取り込まなかった分と理由を、全体ルールか記憶へ1行残す。問題が出たら控えから戻し、戻したことも記録する
 
 ## 注意
 - 個人の値や環境固有の内容は雛形へ入れず、実行時の参照にする

@@ -4,7 +4,7 @@
 [![Ko-fiで寄付する](https://img.shields.io/badge/Ko--fi-%E5%AF%84%E4%BB%98%E3%81%99%E3%82%8B-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/rel_fix)
 [![OFUSEで応援する](https://img.shields.io/badge/OFUSE-%E5%BF%9C%E6%8F%B4%E3%81%99%E3%82%8B-FF8C42)](https://ofuse.me/f9357f40)
 
-長く使うAIエージェントのセットアップと運用のためのキットです。常駐文脈を少なく保ち、場面が来たら必要なものだけを開く形を、雛形・スキル・道具一式でまとめています。
+長く使うAIエージェントのセットアップと運用のためのキットです。常駐文脈を少なく保ち、場面が来たら必要なものだけを開く形を、雛形・スキル・ツール一式でまとめています。
 
 ## なぜ
 
@@ -29,9 +29,9 @@
 </tbody>
 </table>
 
-## 併用を推奨する外部道具
+## 併用を推奨する外部ツール
 
-スキルを取り込む前の機械検査は、このキットには同梱していません。上流の道具のため、各自で導入してください。
+スキルを取り込む前の機械検査は、このキットには同梱していません。上流のツールのため、各自で導入してください。
 
 <table>
 <thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
@@ -54,13 +54,13 @@
 
 ## セットアップ
 
-前提はPython 3です。記憶の道具は標準ライブラリのみで動き、類似検索だけ任意でnumpyを使います（無ければ全文検索のみに戻ります）。
+前提はPython 3です。記憶のツールは標準ライブラリのみで動き、類似検索だけ任意でnumpyを使います（無ければ全文検索のみに戻ります）。
 
-1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリを自分の作業に合わせて直す。`<memory-db>` は道具を置いたフォルダに置き換える
+1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリを自分の作業に合わせて直す。`<memory-db>` はツールを置いたフォルダに置き換える
 2. `templates/agents/category.md` を複製し、場面限定のルールを入れる
 3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を自分のスキルに合わせて直す
-4. `templates/skill-library/INDEX.md` を索引とし、場面限定スキルを `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する。`skills/` の9件も同じ形で置く（よく使うものだけ常駐側のスキル置き場所へ）。あわせて `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ、`templates/search_test.tsv` を記憶の道具と同じフォルダへ置く
-5. 記憶の道具の動作を確認し、最初の記憶を入れる
+4. `templates/skill-library/INDEX.md` を索引とし、場面限定スキルを `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する。`skills/` の9件も同じ形で置く（よく使うものだけ常駐側のスキル置き場所へ）。あわせて `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く
+5. 記憶のツールの動作を確認し、最初の記憶を入れる
 
 ```bash
 python3 tools/memory-db/test_mem.py
@@ -80,6 +80,7 @@ python3 tools/memory-db/mem.py index
 - 使ったスキルは使用記録へ残し、使われていないものは置き場所と索引を見直す
 - 毎日定時：控え作成、期限切れの完了移行、目次の作り直し。空振り記録を見て目次の説明へ言葉を足す
 - 月1回：記憶の監査（sqlite_memory_index の監査基準）と検索試験（search_test.tsv の語と期待するID）。削除は承認を得てから行う
+- キットの更新：適用した版（コミットまたは取得日）を記録しておき、更新時は差分だけを1ファイルずつ当て、個人の値と環境固有の直しを残す。手順は[SETUP.md](SETUP.md)の「キットを更新する」
 
 ## 向いていないもの
 

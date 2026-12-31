@@ -63,6 +63,33 @@ checks.append(("status/source settable via add and set_status",
                mem.show(w)[7] == "waiting"
                and mem.set_status(w, "active", "メール")
                and mem.show(w)[7] == "active"))
+# Edge cases: supersede of a missing/closed old id creates nothing,
+# update does not revive a closed fact, index display truncates visibly.
+count_before = mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+try:
+    mem.supersede(999999, "事実", "存在しない旧事実の置き換え", "作られてはいけない。")
+    supersede_missing_ok = False
+except ValueError:
+    supersede_missing_ok = True
+checks.append(("supersede of missing old id raises and creates nothing",
+               supersede_missing_ok
+               and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == count_before
+               and mem.conn().execute("SELECT COUNT(*) FROM relations WHERE b=999999").fetchone()[0] == 0))
+try:
+    mem.supersede(c1, "事実", "閉じた事実の置き換え", "作られてはいけない。")
+    supersede_closed_ok = False
+except ValueError:
+    supersede_closed_ok = True
+checks.append(("supersede of closed old id raises", supersede_closed_ok))
+checks.append(("update does not revive a closed fact",
+               mem.update(c1, "閉じた事実の書き換え", "復活してはいけない。") is False
+               and c1 not in [r[0] for r in mem.index()]))
+long_summary = "長い説明" * 30 + "\n改行を含む"
+checks.append(("index display is one line and marks truncation",
+               "\n" not in mem.one_line(long_summary)
+               and mem.one_line(long_summary).endswith("…")
+               and len(mem.one_line(long_summary)) == 81
+               and mem.one_line("短い説明") == "短い説明"))
 mem.reorg()
 index_ids = [r[0] for r in mem.index()]
 checks.append(("past deadline leaves index", b not in index_ids and a in index_ids))

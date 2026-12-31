@@ -8,16 +8,16 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 ## 形
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
 - 目次：`MEMORY.md`（IDと1行の説明だけ）
-- 道具：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / asof / index / count / misses / reorg）。定期処理は `<memory-db>/daily.py`
+- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / asof / index / count / misses / reorg）。定期処理は `<memory-db>/daily.py`
 
-`<memory-db>` は道具を置いたフォルダに置き換える。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
+`<memory-db>` はツールを置いたフォルダに置き換える。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
 
 ## 使い方
 - 作業開始時、関係しそうな語で `python3 <memory-db>/mem.py search "<語>"` を引き、該当IDの本文を `get <id>` で読む。引いた語と結果を着手時の報告に宣言する
 - 新しい記憶は、追加の前に下の「学びの振り分け」で行き先を決める。記憶と判定したものだけ `add` でデータベースへ追加し、目次へIDと1行を足す。本文をMEMORY.mdへ書かない
 - 書き換えは `update` を使う（前の版が history 表に残る）
 - 毎日定時に控え作成・期限切れの完了移行・目次の作り直しを行う（daily.py）。重複や矛盾の意味の判断は月1回の監査で行い、毎日の機械処理とは分ける。消す前に控えを取り、戻せる形にする
-- 検索試験：道具と同じフォルダの search_test.tsv に語・期待するID・備考を残し、月1回の監査と検索の変更時に、期待するIDが上位5件に入るか測る。言い回しを変えた語も入れ、全文検索のみと比べて悪くならないことを確かめる（`test_mem.py` は道具自体の動作確認）
+- 検索試験：ツールと同じフォルダの search_test.tsv に語・期待するID・備考を残し、月1回の監査と検索の変更時に、期待するIDが上位5件に入るか測る。言い回しを変えた語も入れ、全文検索のみと比べて悪くならないことを確かめる（`test_mem.py` はツール自体の動作確認）
 
 ## 注意
 - エージェント側の自動の記憶整理はMEMORY.mdと日次メモリが対象で、データベース内の本文はその整理に乗らない。再編は自分たちの定期処理で担う
@@ -48,6 +48,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 - 古い事実は消さず閉じる：置き換えは `supersede`（旧を閉じ、新とrelationsのsupersedesで結ぶ）、終わりだけなら `close`。閉じた事実は目次と現在の検索から外れ、asofでは引ける
 - 書き換え（update）は前の版をhistoryへ閉じて残す（valid_to=書き換え時刻）。列が無い既存データベースでは、valid_from／recorded_atを作成時刻で補う
 - 期限（deadline）とvalid_toは別物：deadlineはやることの期限、valid_toは事実が成り立たなくなる時刻。再編（daily.py／reorg）はどちらも過ぎたら完了へ移す
+- 端の挙動：supersede は旧IDが存在しない／既に閉じている場合はエラーで何も作らない。update は閉じた事実を復活させない。目次表示は改行を空白にし、80文字超は末尾を「…」で切る（説明自体は切らないため、説明は1行に収まる長さで書く）
 
 ## 類似検索
 出所は同上（文字n-gram TF-IDF＋SVD）。

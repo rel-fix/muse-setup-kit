@@ -1,5 +1,9 @@
-# The memory database and its backups are personal data. Never commit them.
+# Personal data from running the kit in a cloned folder. Never commit it:
+# the memory database and its backups, the generated index, the resident
+# index file, and the skill usage log.
 memory.db
 memory_backup_*.db
 MEMORY_index.md
+MEMORY.md
+usage.tsv
 __pycache__/

@@ -111,13 +111,18 @@ def add(section, summary, body, deadline=None, source=None,
 
 def update(i, summary, body, valid_from=None):
     """Replace a fact's text. The previous version is closed into history
-    (valid_to = now), so `asof` before now still returns what was believed."""
+    (valid_to = now), so `asof` before now still returns what was believed.
+    A fact already closed (valid_to in the past) is not revived by update:
+    add a new fact instead, or supersede a still-current one. A future
+    valid_to (scheduled close) is kept as is."""
     c = conn()
-    old = c.execute("SELECT section,summary,body,valid_from,recorded_at"
+    old = c.execute("SELECT section,summary,body,valid_from,recorded_at,valid_to"
                     " FROM memories WHERE id=?", (i,)).fetchone()
     if not old:
         return False
     now = _now()
+    if old[5] is not None and old[5] <= now:
+        return False
     c.execute("INSERT INTO history(memory_id,section,summary,body,changed,valid_from,valid_to,recorded_at)"
               " VALUES(?,?,?,?,?,?,?,?)",
               (i, old[0], old[1], old[2], now, old[3], now, old[4]))
@@ -139,8 +144,18 @@ def close(i, valid_to=None):
     c.commit(); return cur.rowcount > 0
 
 def supersede(old_id, section, summary, body, valid_from=None):
-    """Close an old fact and add its replacement, linked as 'supersedes'."""
-    now = _now(); start = valid_from or now
+    """Close an old fact and add its replacement, linked as 'supersedes'.
+    The old fact must exist and still be current: a missing or already
+    closed old_id raises ValueError and creates nothing."""
+    c = conn()
+    old = c.execute("SELECT valid_to FROM memories WHERE id=?",
+                    (old_id,)).fetchone()
+    if old is None:
+        raise ValueError(f"old id not found: {old_id}")
+    now = _now()
+    if old[0] is not None and old[0] <= now:
+        raise ValueError(f"old id already closed: {old_id}")
+    start = valid_from or now
     new_id = add(section, summary, body, valid_from=start, recorded_at=now)
     c = conn()
     c.execute("UPDATE memories SET valid_to=?,"
@@ -292,6 +307,14 @@ def show(i):
         "SELECT id,section,summary,body,valid_from,valid_to,recorded_at,status,deadline"
         " FROM memories WHERE id=?", (i,)).fetchone()
 
+def one_line(text, limit=80):
+    """One-line display form for index/search listings: newlines become
+    spaces, and text longer than `limit` is cut with an ellipsis marker.
+    The stored summary itself is never truncated; only the listing is,
+    so write summaries to fit one line (target + state + deadline)."""
+    t = " ".join((text or "").split())
+    return t if len(t) <= limit else t[:limit] + "…"
+
 def index():
     return conn().execute(
         "SELECT id,section,summary FROM memories"
@@ -338,10 +361,10 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "index"
     if cmd == "search":
         for r in search_logged(sys.argv[2]):
-            print(r[0], r[1], (r[2] or "")[:100])
+            print(r[0], r[1], one_line(r[2], 100))
     elif cmd == "similar":
         for r in similar(sys.argv[2]):
-            print(r[0], r[1], f"{r[3]:.3f}", (r[2] or "")[:100])
+            print(r[0], r[1], f"{r[3]:.3f}", one_line(r[2], 100))
     elif cmd == "get":
         r = get(int(sys.argv[2]))
         if r:
@@ -367,18 +390,21 @@ if __name__ == "__main__":
         src = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == "--source" else None
         print("updated" if set_status(int(sys.argv[2]), sys.argv[3], src) else "not found")
     elif cmd == "update":
-        print("updated" if update(int(sys.argv[2]), sys.argv[3], sys.argv[4]) else "not found")
+        print("updated" if update(int(sys.argv[2]), sys.argv[3], sys.argv[4]) else "not found or closed")
     elif cmd == "supersede":
-        print(supersede(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]))
+        try:
+            print(supersede(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]))
+        except ValueError as e:
+            print(e); sys.exit(1)
     elif cmd == "close":
         print("closed" if close(int(sys.argv[2]),
                                  sys.argv[3] if len(sys.argv) > 3 else None) else "not found")
     elif cmd == "asof":
         for r in asof(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None):
-            print(r[0], r[1], f"valid={r[4]}..{r[5]} recorded={r[6]}", (r[2] or "")[:80])
+            print(r[0], r[1], f"valid={r[4]}..{r[5]} recorded={r[6]}", one_line(r[2]))
     elif cmd == "index":
         for r in index():
-            print(f"- [{r[0]}] {r[1]}: {(r[2] or '')[:80]}")
+            print(f"- [{r[0]}] {r[1]}: {one_line(r[2])}")
     elif cmd == "count":
         print(conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
     elif cmd == "misses":

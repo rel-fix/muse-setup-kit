@@ -29,7 +29,7 @@
 
 ## 置き場所（配線先）
 - スキル：よく使うものは常駐側のスキル置き場所へ、場面限定は `skill-library/<カテゴリ>/<名前>/` へ置き、索引 `skill-library/INDEX.md` に置き場所（path）を登録する。開くときは索引のpathのSKILL.mdを開く
-- 使用記録：`skill-library/usage.tsv`（日付・名前・場面）。評価一覧：`skill-library/evaluation_list.md`。検索試験：記憶の道具と同じフォルダの `search_test.tsv`（語・期待するID・備考）
+- 使用記録：`skill-library/usage.tsv`（日付・名前・場面）。評価一覧：`skill-library/evaluation_list.md`。検索試験：記憶のツールと同じフォルダの `search_test.tsv`（語・期待するID・備考）
 - Todo：期限のある未完了の行動は、既存のタスク管理があればそこへ、無ければ全体ルールと同じフォルダの `todo.md` へ入れる。置き場所は1つに決めてここに書く：<todoの置き場所>
 
 ## 案の出し方
