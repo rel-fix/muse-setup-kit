@@ -4,7 +4,8 @@
 Usage:
   python3 mem.py search "<term>"     # FTS first, similar-search fills the rest
   python3 mem.py similar "<term>"    # char n-gram TF-IDF + SVD similar search
-  python3 mem.py get <id>            # print body (records use)
+  python3 mem.py get <id> [--no-touch]  # print body (records use;
+                                     # --no-touch is for audits/tests)
   python3 mem.py show <id>           # print body with temporal metadata
   python3 mem.py add <section> <summary> <body> [deadline YYYY-MM-DD] [--status active|waiting|done] [--source <text>]
   python3 mem.py status <id> <active|waiting|done> [--source <text>]
@@ -39,6 +40,7 @@ import sqlite3, sys, pathlib, os, datetime, re, math
 from collections import Counter
 
 DB = pathlib.Path(os.environ.get("MEMORY_DB", pathlib.Path(__file__).parent / "memory.db"))
+SCHEMA_VERSION = 1  # PRAGMA user_version; a newer DB stops instead of guessing
 
 COLUMNS = {
     "section": "TEXT", "summary": "TEXT", "body": "TEXT",
@@ -64,6 +66,12 @@ def _ensure_columns(c, table, columns):
 
 def conn():
     c = sqlite3.connect(DB)
+    version = c.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        c.close()
+        raise RuntimeError(
+            f"memory.db schema version {version} is newer than this tool "
+            f"({SCHEMA_VERSION}); update the tool instead of opening it")
     cols = ", ".join(f"{k} {v}" for k, v in COLUMNS.items())
     c.execute(f"CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, {cols})")
     _ensure_columns(c, "memories", COLUMNS)
@@ -85,6 +93,8 @@ def conn():
             c.execute("UPDATE history SET changed=COALESCE(changed, at),"
                       " recorded_at=COALESCE(recorded_at, at)")
     c.execute("CREATE TABLE IF NOT EXISTS relations(a INTEGER, b INTEGER, kind TEXT)")
+    if version < SCHEMA_VERSION:
+        c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     return c
 
@@ -98,11 +108,8 @@ def _fts_put(c, rowid, summary, body, old=None):
                   (rowid, old[0], old[1]))
     c.execute("INSERT INTO mem_fts(rowid,summary,body) VALUES(?,?,?)", (rowid, summary, body))
 
-def add(section, summary, body, deadline=None, source=None,
-        valid_from=None, recorded_at=None, status="active"):
-    if status not in ("active", "waiting", "done"):
-        raise ValueError(f"bad status: {status}")
-    c = conn(); now = _now()
+def _insert(c, section, summary, body, now, deadline=None, source=None,
+            valid_from=None, recorded_at=None, status="active"):
     cur = c.execute(
         "INSERT INTO memories(section,summary,body,created,updated,deadline,status,source,uses,"
         "valid_from,valid_to,recorded_at)"
@@ -110,7 +117,16 @@ def add(section, summary, body, deadline=None, source=None,
         (section, summary, body, now, now, deadline, status, source,
          valid_from or now, recorded_at or now))
     _fts_put(c, cur.lastrowid, summary, body)
-    c.commit(); return cur.lastrowid
+    return cur.lastrowid
+
+def add(section, summary, body, deadline=None, source=None,
+        valid_from=None, recorded_at=None, status="active"):
+    if status not in ("active", "waiting", "done"):
+        raise ValueError(f"bad status: {status}")
+    c = conn()
+    new_id = _insert(c, section, summary, body, _now(), deadline, source,
+                     valid_from, recorded_at, status)
+    c.commit(); return new_id
 
 def update(i, summary, body, valid_from=None):
     """Replace a fact's text. The previous version is closed into history
@@ -159,14 +175,19 @@ def supersede(old_id, section, summary, body, valid_from=None):
     if old[0] is not None and old[0] <= now:
         raise ValueError(f"old id already closed: {old_id}")
     start = valid_from or now
-    new_id = add(section, summary, body, valid_from=start, recorded_at=now)
-    c = conn()
-    c.execute("UPDATE memories SET valid_to=?,"
-              "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
-              " WHERE id=? AND valid_to IS NULL", (start, start, now, now, old_id))
-    c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,'supersedes')",
-              (new_id, old_id))
-    c.commit(); return new_id
+    # One transaction: a failure must not leave both facts current.
+    try:
+        new_id = _insert(c, section, summary, body, now,
+                         valid_from=start, recorded_at=now)
+        c.execute("UPDATE memories SET valid_to=?,"
+                  "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
+                  " WHERE id=? AND valid_to IS NULL", (start, start, now, now, old_id))
+        c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,'supersedes')",
+                  (new_id, old_id))
+        c.commit()
+    except Exception:
+        c.rollback(); raise
+    return new_id
 
 def asof(t, q=None):
     """Versions believed at time T: recorded by T and valid at T.
@@ -189,6 +210,9 @@ def asof(t, q=None):
         rows = [r for r in rows if q in (r[2] or "") or q in (r[3] or "")]
     return sorted(rows, key=lambda r: (r[0] or 0, r[6] or ""))
 
+def _like_escape(text):
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 def _current():
     # Local-naive "now" as a bound parameter; SQL 'now' is UTC (see above).
     return "(m.valid_to IS NULL OR m.valid_to > ?)", _now()
@@ -207,18 +231,19 @@ def search_fts(q, limit=10):
         except sqlite3.OperationalError:
             rows = []
     if not rows:
+        like = "%" + _like_escape(q) + "%"
         rows = c.execute(
             "SELECT m.id,m.section,m.summary FROM memories m"
-            f" WHERE {cur} AND (m.summary LIKE ? OR m.body LIKE ?) LIMIT ?",
-            (now, f"%{q}%", f"%{q}%", limit)).fetchall()
+            f" WHERE {cur} AND (m.summary LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\') LIMIT ?",
+            (now, like, like, limit)).fetchall()
     if not rows and len(q) >= 4:
         parts = [q[i:i + 3] for i in range(0, len(q) - 2, 3)]
-        cond = " OR ".join(["m.body LIKE ?"] * len(parts))
-        score = " + ".join(["(m.body LIKE ?)"] * len(parts))
+        cond = " OR ".join(["m.body LIKE ? ESCAPE '\\'"] * len(parts))
+        score = " + ".join(["(m.body LIKE ? ESCAPE '\\')"] * len(parts))
         rows = c.execute(
             f"SELECT m.id,m.section,m.summary FROM memories m WHERE {cur}"
             f" AND ({cond}) ORDER BY ({score}) DESC LIMIT ?",
-            [now] + [f"%{x}%" for x in parts] * 2 + [limit]).fetchall()
+            [now] + ["%" + _like_escape(x) + "%" for x in parts] * 2 + [limit]).fetchall()
     return rows
 
 # --- Similar search: character n-gram TF-IDF + SVD (numpy only) ---
@@ -301,9 +326,12 @@ def search(q, limit=10):
                 break
     return rows
 
-def get(i):
-    return conn().execute(
+def get(i, record_use=False):
+    row = conn().execute(
         "SELECT id,section,summary,body,updated FROM memories WHERE id=?", (i,)).fetchone()
+    if row and record_use:
+        touch(i)
+    return row
 
 def show(i):
     return conn().execute(
@@ -361,59 +389,68 @@ def misses():
         "SELECT q,COUNT(*) FROM search_misses GROUP BY q ORDER BY 2 DESC").fetchall()
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "index"
-    if cmd == "search":
-        for r in search_logged(sys.argv[2]):
-            print(r[0], r[1], one_line(r[2], 100))
-    elif cmd == "similar":
-        for r in similar(sys.argv[2]):
-            print(r[0], r[1], f"{r[3]:.3f}", one_line(r[2], 100))
-    elif cmd == "get":
-        r = get(int(sys.argv[2]))
-        if r:
-            touch(int(sys.argv[2])); print(r[3])
-        else:
-            print("not found")
-    elif cmd == "show":
-        r = show(int(sys.argv[2]))
-        if r:
-            print(f"id={r[0]} section={r[1]} status={r[7]} deadline={r[8]}")
-            print(f"valid_from={r[4]} valid_to={r[5]} recorded_at={r[6]}")
-            print(r[2]); print(r[3])
-        else:
-            print("not found")
-    elif cmd == "add":
-        args, opts = sys.argv[2:], {}
-        for flag in ("--status", "--source"):
-            if flag in args:
-                j = args.index(flag); opts[flag[2:]] = args[j + 1]; del args[j:j + 2]
-        print(add(args[0], args[1], args[2],
-                  deadline=args[3] if len(args) > 3 else None, **opts))
-    elif cmd == "status":
-        src = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == "--source" else None
-        print("updated" if set_status(int(sys.argv[2]), sys.argv[3], src) else "not found")
-    elif cmd == "update":
-        print("updated" if update(int(sys.argv[2]), sys.argv[3], sys.argv[4]) else "not found or closed")
-    elif cmd == "supersede":
-        try:
+    # Exit codes: 0 ok, 1 not found / bad value, 2 usage error.
+    try:
+        cmd = sys.argv[1] if len(sys.argv) > 1 else "index"
+        if cmd == "search":
+            for r in search_logged(sys.argv[2]):
+                print(r[0], r[1], one_line(r[2], 100))
+        elif cmd == "similar":
+            for r in similar(sys.argv[2]):
+                print(r[0], r[1], f"{r[3]:.3f}", one_line(r[2], 100))
+        elif cmd == "get":
+            r = get(int(sys.argv[2]), record_use="--no-touch" not in sys.argv[3:])
+            if r:
+                print(r[3])
+            else:
+                print("not found", file=sys.stderr); sys.exit(1)
+        elif cmd == "show":
+            r = show(int(sys.argv[2]))
+            if r:
+                print(f"id={r[0]} section={r[1]} status={r[7]} deadline={r[8]}")
+                print(f"valid_from={r[4]} valid_to={r[5]} recorded_at={r[6]}")
+                print(r[2]); print(r[3])
+            else:
+                print("not found", file=sys.stderr); sys.exit(1)
+        elif cmd == "add":
+            args, opts = sys.argv[2:], {}
+            for flag in ("--status", "--source"):
+                if flag in args:
+                    j = args.index(flag); opts[flag[2:]] = args[j + 1]; del args[j:j + 2]
+            print(add(args[0], args[1], args[2],
+                      deadline=args[3] if len(args) > 3 else None, **opts))
+        elif cmd == "status":
+            src = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == "--source" else None
+            if set_status(int(sys.argv[2]), sys.argv[3], src):
+                print("updated")
+            else:
+                print("not found", file=sys.stderr); sys.exit(1)
+        elif cmd == "update":
+            if update(int(sys.argv[2]), sys.argv[3], sys.argv[4]):
+                print("updated")
+            else:
+                print("not found or closed", file=sys.stderr); sys.exit(1)
+        elif cmd == "supersede":
             print(supersede(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]))
-        except ValueError as e:
-            print(e); sys.exit(1)
-    elif cmd == "close":
-        print("closed" if close(int(sys.argv[2]),
-                                 sys.argv[3] if len(sys.argv) > 3 else None) else "not found")
-    elif cmd == "asof":
-        for r in asof(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None):
-            print(r[0], r[1], f"valid={r[4]}..{r[5]} recorded={r[6]}", one_line(r[2]))
-    elif cmd == "index":
-        for r in index():
-            print(f"- [{r[0]}] {r[1]}: {one_line(r[2])}")
-    elif cmd == "count":
-        print(conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
-    elif cmd == "misses":
-        for q, n in misses():
-            print(n, q)
-    elif cmd == "reorg":
-        print(reorg())
-    else:
-        print(__doc__); sys.exit(2)
+        elif cmd == "close":
+            if close(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None):
+                print("closed")
+            else:
+                print("not found", file=sys.stderr); sys.exit(1)
+        elif cmd == "asof":
+            for r in asof(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None):
+                print(r[0], r[1], f"valid={r[4]}..{r[5]} recorded={r[6]}", one_line(r[2]))
+        elif cmd == "index":
+            for r in index():
+                print(f"- [{r[0]}] {r[1]}: {one_line(r[2])}")
+        elif cmd == "count":
+            print(conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+        elif cmd == "misses":
+            for q, n in misses():
+                print(n, q)
+        elif cmd == "reorg":
+            print(reorg())
+        else:
+            print(__doc__, file=sys.stderr); sys.exit(2)
+    except (IndexError, ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr); sys.exit(1)

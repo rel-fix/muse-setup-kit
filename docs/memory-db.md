@@ -5,10 +5,14 @@
 - 本体：SQLite 1ファイル（id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
 - 目次：IDと1行の説明だけ。説明は対象＋状態＋期限の形で1行に収まる長さで書く。目次表示では改行を空白に置き換え、80文字を超えた分は末尾を「…」で切って表示する（データベース内の説明自体は切らない）
 - ツール（mem.py）：search（全文検索の結果を先に置き、不足分を類似検索で補う。全文検索で見つからなかった語は空振りとして記録）／similar（文字n-gram TF-IDF＋SVD、numpyのみ）／get（使用回数と最終使用日を記録）／show（時間の属性付き）／add／update（前の版をhistoryへ閉じて残す）／supersede（旧事実を閉じて置き換える）／close（事実を終わらせる）／asof（時点Tで信じていたことを引く）／index（目次を作り直す）／count／misses／reorg
-- 表：search_misses（引いて見つからなかった語）、history（書き換える前の版）、relations（同じ案件の記憶同士の結び付き）
+- 表：search_misses（引いて見つからなかった語）、history（書き換える前の版）、relations（現時点では supersede の置き換え関係の記録だけ。関係を結ぶ・引くコマンドは無い）
+- スキーマ版数：PRAGMA user_version に記録する。ツールより新しい版数のデータベースは開かずに止まる
+- get --no-touch：使用回数と最終使用日を記録せずに読む。監査と検索試験用で、通常の読み取りでは使わない（使用記録が実態より少なくなるため）
+- 終了コード：0は正常、1は見つからない・値が不正、2は使い方の誤り
+- 復旧：控えから戻す前に現在の控えを取り、承認を得てから戻す。戻した後は件数、目次の作り直し、検索試験で確認する
 - 時間付き事実と類似検索の出所は @hAru_mAki_ch の投稿「Ontology SQLite」（部分採用。型付けと推論は取り込んでいない）
 - 定期（daily.py）：毎日定時に控え作成（7日分保持）、期限切れとvalid_to経過分の完了移行、目次の作り直し。消す前に控えを取る。systemdタイマーの雛形は tools/memory-db/systemd/ にあります（パスは自分の環境に合わせて置き換える）
-- ツール自体の動作確認は `python3 tools/memory-db/test_mem.py`
+- ツール自体の動作確認は `python3 tools/memory-db/test_mem.py`。配線の機械判定は `python3 tools/doctor.py <配置先>`（判定結果の提示だけで、自動では直さない）
 - 注意：期限は自動抽出しない。`add` の期限引数か、後から付ける場合は明示して入れる（出来事の日付と混同しない）。状態と出所は `add --status/--source` と `status` コマンドで手で付ける。説明の自動補完はしない
 - 時刻：ローカル時刻のISO文字列で統一する。SQLの現在時刻関数はUTCのため使わない（閉じた事実がUTCとの差の分だけ現在の検索に残る）
 - 検索試験の語と期待するIDは、ツールと同じフォルダの search_test.tsv に残し、月1回の監査と検索の変更時に測り直す

@@ -113,6 +113,41 @@ checks.append(("legacy search_misses(q, at) migrates and records misses",
                and any(q == "旧形式でも記録できる空振りxyz" and created
                        for q, created in legacy_rows)))
 
+# Wildcards in the search term must not act as LIKE patterns.
+wild = mem.add("事実", "割合の事実", "達成率は100%である。")
+checks.append(("LIKE wildcards are escaped",
+               wild in [r[0] for r in mem.search_fts("100%", 5)]
+               and [r[0] for r in mem.search_fts("%", 5)] == [wild]
+               and mem.search_fts("_", 5) == []))
+# get --no-touch path: record_use=False leaves uses unchanged.
+uses_before = mem.conn().execute(
+    "SELECT uses FROM memories WHERE id=?", (wild,)).fetchone()[0]
+mem.get(wild)
+mem.get(wild, record_use=True)
+uses_after = mem.conn().execute(
+    "SELECT uses FROM memories WHERE id=?", (wild,)).fetchone()[0]
+checks.append(("get records use only when asked", uses_after == uses_before + 1))
+checks.append(("schema version is recorded",
+               mem.conn().execute("PRAGMA user_version").fetchone()[0]
+               == mem.SCHEMA_VERSION))
+# Supersede is atomic: a failure mid-way leaves no new fact behind.
+atomic_old = mem.add("事実", "原子性の旧事実", "原子性の確認用。")
+mem.conn().execute(
+    "CREATE TRIGGER fail_relations BEFORE INSERT ON relations "
+    "BEGIN SELECT RAISE(ABORT, 'forced'); END")
+mem.conn().commit()
+count_before = mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+try:
+    mem.supersede(atomic_old, "事実", "原子性の新事実", "残ってはいけない。")
+    atomic_ok = False
+except Exception:
+    atomic_ok = True
+mem.conn().execute("DROP TRIGGER fail_relations"); mem.conn().commit()
+checks.append(("supersede rolls back on failure",
+               atomic_ok
+               and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == count_before
+               and atomic_old in [r[0] for r in mem.index()]))
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")
