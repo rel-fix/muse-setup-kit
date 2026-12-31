@@ -21,7 +21,7 @@ for form, files in forms.items():
     for f in files:
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db\n" if f == "AGENTS.md" else "# x\n")
+        p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md\n" if f == "AGENTS.md" else "# x\n")
     ok = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
     checks.append((f"{form} complete passes", ok.returncode == 0))
