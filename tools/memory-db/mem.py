@@ -95,6 +95,14 @@ def conn():
             c.execute("UPDATE history SET changed=COALESCE(changed, at),"
                       " recorded_at=COALESCE(recorded_at, at)")
     c.execute("CREATE TABLE IF NOT EXISTS relations(a INTEGER, b INTEGER, kind TEXT)")
+    for _tbl, _cols in (("memories", ("created","updated","deadline","valid_from","valid_to","recorded_at","last_used")),
+                        ("history", ("valid_from","valid_to","recorded_at","changed"))):
+        for _col in _cols:
+            try:
+                for _rid, _v in c.execute(f"SELECT rowid,{_col} FROM {_tbl} WHERE {_col} IS NOT NULL AND ({_col} LIKE '% %' OR {_col} LIKE '%+%' OR length({_col})=10)").fetchall():
+                    try: c.execute(f"UPDATE {_tbl} SET {_col}=? WHERE rowid=?", (_norm_dt(_v), _rid))
+                    except Exception: pass
+            except Exception: pass
     if version < SCHEMA_VERSION:
         c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
@@ -273,7 +281,7 @@ def search_fts_only(q, limit=10):
         raise ValueError("query too short to measure FTS")
     _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
-        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or _raw.execute("SELECT count(*) FROM mem_fts").fetchone()[0] != _raw.execute("SELECT count(*) FROM memories").fetchone()[0]:
+        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or {r[0] for r in _raw.execute("SELECT rowid FROM mem_fts")} != {r[0] for r in _raw.execute("SELECT id FROM memories")}:
             raise ValueError("FTS table missing, cannot measure")
     finally:
         _raw.close()
