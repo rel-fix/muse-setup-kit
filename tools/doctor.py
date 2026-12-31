@@ -36,7 +36,7 @@ form_names = {"最小": "minimal", "部分": "partial", "フル": "full", "完�
 recorded_form = memory_dir = None
 if agents.exists():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
-    m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)", text)
+    m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
     if m:
         recorded_form = form_names[m.group(1)]
     m = re.search(r"記憶ツールの置き場所[:：]\s*([^\s、<]+)", text)
@@ -46,7 +46,7 @@ if agents.exists():
             memory_dir = root / memory_dir
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
-if recorded_form is None and explicit_form is None and agents.exists():
+if recorded_form is None and agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
     issues.append(f"invalid introduction form: {m.group(1)}" if m else "introduction form not recorded in AGENTS.md")
