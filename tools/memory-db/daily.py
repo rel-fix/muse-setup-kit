@@ -40,8 +40,6 @@ raw.backup(dest)
 dest.close(); raw.close()
 c = mem_tool.conn()  # migrates old schemas in place
 counts = mem_tool.reorg()
-for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
-    old.unlink()  # prune only after reorg succeeded
 lines = ["# MEMORY.md", "",
          "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
          f"本文は `python3 {base / 'mem.py'} get <id>` で読む。", ""]
@@ -53,4 +51,6 @@ for i, sec, summary in mem_tool.index():
 tmp = index_path.with_name(f".{index_path.name}.{os.getpid()}.tmp")
 tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 tmp.replace(index_path)  # atomic: a stop mid-write keeps the old index
+for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
+    old.unlink()  # prune only after reorg succeeded
 print("done", counts)
