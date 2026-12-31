@@ -156,6 +156,7 @@ for test_tsv in root.rglob("search_test.tsv"):
         continue
     try:
         c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        c.execute("SELECT count(*) FROM memories").fetchone()  # probe even with no test rows
         for cols in rows:
             if not cols[1].strip().isdigit():
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")
