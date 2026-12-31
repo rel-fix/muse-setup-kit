@@ -463,7 +463,7 @@ def touch(i):
 
 def reorg():
     c = conn()
-    c.execute("UPDATE memories SET status='done' WHERE status='active' AND"
+    c.execute("UPDATE memories SET status='done' WHERE status!='done' AND"
               " ((deadline IS NOT NULL AND deadline < ?)"
               "  OR (valid_to IS NOT NULL AND valid_to <= ?))",
               (datetime.date.today().isoformat(), _now()))
