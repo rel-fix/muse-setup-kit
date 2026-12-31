@@ -46,6 +46,8 @@ if agents.exists():
             memory_dir = root / memory_dir
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
+if recorded_form is None and agents.exists():
+    issues.append("introduction form not recorded in AGENTS.md")
 if explicit_form and recorded_form and explicit_form != recorded_form:
     issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
     notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
@@ -53,7 +55,7 @@ notes.append(f"form: {form}")
 
 required = [agents, intake]
 if form in ("partial", "full"):
-    required += [index, usage, evaluation, missed]
+    required += [index, usage, evaluation, missed, root / "todo.md"]
 if form == "full":
     if memory_dir is None:
         issues.append("memory tool folder not recorded in AGENTS.md")
@@ -147,11 +149,22 @@ for test_tsv in root.rglob("search_test.tsv"):
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")
                 continue
             q = cols[0]
-            found = c.execute(
-                "SELECT m.id FROM mem_fts f JOIN memories m ON m.id=f.rowid"
-                " WHERE mem_fts MATCH ? ORDER BY rank LIMIT 5",
-                (" OR ".join('"' + t.replace('"', '""') + '"' for t in q.split()),)
-            ).fetchall() if len(q) >= 3 else []
+            now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
+            current = ("(m.valid_to IS NULL OR m.valid_to > ?)"
+                       " AND (m.valid_from IS NULL OR m.valid_from <= ?)"
+                       " AND m.status!='done'")
+            if len(q) >= 3:
+                found = c.execute(
+                    "SELECT m.id FROM mem_fts f JOIN memories m ON m.id=f.rowid"
+                    f" WHERE mem_fts MATCH ? AND {current} ORDER BY rank LIMIT 5",
+                    (" OR ".join('"' + t.replace('"', '""') + '"' for t in q.split()), now, now)
+                ).fetchall()
+            else:
+                like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                found = c.execute(
+                    f"SELECT m.id FROM memories m WHERE {current}"
+                    " AND (m.summary LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\') LIMIT 5",
+                    (now, now, like, like)).fetchall()
             if int(cols[1]) not in [r[0] for r in found]:
                 issues.append(f"search_test miss {test_tsv.name} {q}")
         c.close()

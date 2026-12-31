@@ -8,11 +8,11 @@ forms = {
     "最小": ["AGENTS.md", "intake_checklist.md"],
     "部分": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
              "skill-library/usage.tsv", "skill-library/evaluation_list.md",
-             "skill-library/missed_openings.tsv"],
+             "skill-library/missed_openings.tsv", "todo.md"],
     "フル": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
              "skill-library/usage.tsv", "skill-library/evaluation_list.md",
              "skill-library/missed_openings.tsv", "memory-db/mem.py",
-             "memory-db/daily.py", "memory-db/search_test.tsv",
+             "memory-db/daily.py", "memory-db/search_test.tsv", "todo.md",
              "memory-db/memory.db"],
 }
 checks = []

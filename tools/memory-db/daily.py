@@ -32,11 +32,13 @@ if version > mem_tool.SCHEMA_VERSION:
           f"({mem_tool.SCHEMA_VERSION}); update the tool first", file=sys.stderr)
     sys.exit(1)
 
-c = mem_tool.conn()  # migrates old schemas in place
+# Back up before migration, so the copy is the pre-migration state.
+raw = sqlite3.connect(db)
 backup_path = db.with_name(f"memory_backup_{datetime.date.today()}.db")
 dest = sqlite3.connect(backup_path)
-c.backup(dest)
-dest.close()
+raw.backup(dest)
+dest.close(); raw.close()
+c = mem_tool.conn()  # migrates old schemas in place
 for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
     old.unlink()
 
@@ -49,5 +51,7 @@ for i, sec, summary in mem_tool.index():
     if sec != cur:
         cur = sec; lines.append(f"## {sec}")
     lines.append(f"- [{i}] {mem_tool.one_line(summary)}")
-index_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+tmp = index_path.with_suffix(".tmp")
+tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+tmp.replace(index_path)  # atomic: a stop mid-write keeps the old index
 print("done", counts)
