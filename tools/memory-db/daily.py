@@ -20,17 +20,19 @@ if not db.exists():
     print(f"database not found: {db} (add a memory first with mem.py add)")
     sys.exit(1)
 
-# Backup first (dated, keep 7), so reorg can always be undone.
-shutil.copy(db, db.with_name(f"memory_backup_{datetime.date.today()}.db"))
-for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
-    old.unlink()
-
 c = sqlite3.connect(db)
 version = c.execute("PRAGMA user_version").fetchone()[0]
 if version > mem_tool.SCHEMA_VERSION:
     print(f"database schema version {version} is newer than this tool "
           f"({mem_tool.SCHEMA_VERSION}); update the tool first", file=sys.stderr)
     sys.exit(1)
+
+# Backup first (dated, keep 7), so reorg can always be undone.
+shutil.copy(db, db.with_name(f"memory_backup_{datetime.date.today()}.db"))
+for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
+    old.unlink()
+
+c = sqlite3.connect(db)
 # Past-deadline memories move to done and leave the index.
 now = datetime.datetime.now().isoformat(timespec="seconds")  # local naive; SQL 'now' is UTC
 c.execute("UPDATE memories SET status='done' WHERE status='active' AND"

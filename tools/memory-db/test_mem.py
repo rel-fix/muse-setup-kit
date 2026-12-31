@@ -148,6 +148,28 @@ checks.append(("supersede rolls back on failure",
                and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == count_before
                and atomic_old in [r[0] for r in mem.index()]))
 
+# daily stops on schema-version mismatch: no backup pruning, no index.
+import subprocess, shutil, os
+daily_dir = pathlib.Path(tempfile.mkdtemp())
+for name in ("mem.py", "daily.py"):
+    shutil.copy(pathlib.Path(__file__).parent / name, daily_dir / name)
+env = dict(os.environ, MEMORY_DB=str(daily_dir / "memory.db"),
+           MEMORY_INDEX=str(daily_dir / "idx.md"))
+subprocess.run([sys.executable, str(daily_dir / "mem.py"), "add",
+                "事実", "版数不一致の確認", "本文"], env=env, check=True,
+               capture_output=True)
+dc = sqlite3.connect(daily_dir / "memory.db")
+dc.execute(f"PRAGMA user_version={mem.SCHEMA_VERSION + 1}"); dc.commit(); dc.close()
+for i in range(9):
+    (daily_dir / f"memory_backup_2020-01-0{i+1}.db").write_bytes(b"x")
+r = subprocess.run([sys.executable, str(daily_dir / "daily.py")], env=env,
+                   capture_output=True, text=True)
+checks.append(("daily stops on schema mismatch without pruning or index",
+               r.returncode == 1
+               and len(list(daily_dir.glob("memory_backup_2020-*.db"))) == 9
+               and not (daily_dir / "idx.md").exists()))
+
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")

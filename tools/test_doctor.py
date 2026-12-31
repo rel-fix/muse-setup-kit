@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Fixture test for doctor.py: each introduction form passes when
+complete and fails when one required file is missing."""
+import pathlib, subprocess, sys, tempfile
+
+doctor = pathlib.Path(__file__).parent / "doctor.py"
+forms = {
+    "最小": ["AGENTS.md", "intake_checklist.md"],
+    "部分": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
+             "skill-library/usage.tsv", "skill-library/evaluation_list.md",
+             "skill-library/missed_openings.tsv"],
+    "フル": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
+             "skill-library/usage.tsv", "skill-library/evaluation_list.md",
+             "skill-library/missed_openings.tsv"],
+}
+checks = []
+for form, files in forms.items():
+    root = pathlib.Path(tempfile.mkdtemp())
+    for f in files:
+        p = root / f
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"- 導入形：{form}\n" if f == "AGENTS.md" else "# x\n")
+    ok = subprocess.run([sys.executable, str(doctor), str(root)],
+                        capture_output=True, text=True)
+    checks.append((f"{form} complete passes", ok.returncode == 0))
+    (root / files[-1]).unlink()
+    ng = subprocess.run([sys.executable, str(doctor), str(root)],
+                        capture_output=True, text=True)
+    checks.append((f"{form} missing one fails", ng.returncode == 1))
+
+for name, ok in checks:
+    print(name, "ok" if ok else "FAIL")
+print(f"{sum(ok for _, ok in checks)}/{len(checks)}")
+sys.exit(0 if all(ok for _, ok in checks) else 1)

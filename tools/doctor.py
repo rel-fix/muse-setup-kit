@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Check an applied muse-setup-kit environment for wiring mistakes.
 
-Usage: python3 doctor.py [root]
+Usage: python3 doctor.py [root] [--form minimal|partial|full]
+
+The introduction form recorded in AGENTS.md (導入形：最小／部分／フル)
+is the default. An explicit --form that differs is reported as an
+issue and noted as an override in the result.
 
 Root is the folder holding AGENTS.md, intake_checklist.md and
 skill-library/. Checks are mechanical only: placeholder leftovers,
@@ -13,8 +17,16 @@ in that environment. Exit code is 1 when any issue is found.
 """
 import pathlib, re, sys
 
-root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+args = [a for a in sys.argv[1:] if not a.startswith("--form")]
+explicit_form = None
+for a in sys.argv[1:]:
+    if a.startswith("--form="):
+        explicit_form = a.split("=", 1)[1]
+    elif a == "--form":
+        explicit_form = sys.argv[sys.argv.index(a) + 1]
+root = pathlib.Path(args[0] if args else ".")
 issues = []
+notes = []
 if not root.is_dir():
     print(f"issues: 1\n- root not found: {root}")
     sys.exit(1)
@@ -42,9 +54,26 @@ intake = root / "intake_checklist.md"
 index = root / "skill-library" / "INDEX.md"
 usage = root / "skill-library" / "usage.tsv"
 
-for f in (agents, intake):
+# Introduction form: recorded in AGENTS.md, explicit --form overrides.
+form_names = {"最小": "minimal", "部分": "partial", "フル": "full",
+              "minimal": "minimal", "partial": "partial", "full": "full"}
+recorded_form = None
+if agents.exists():
+    m = re.search(r"導入形[:：]\s*(最小|部分|フル)", agents.read_text(errors="replace"))
+    if m:
+        recorded_form = form_names[m.group(1)]
+form = explicit_form or recorded_form or "partial"
+if explicit_form and recorded_form and explicit_form != recorded_form:
+    issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
+    notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
+notes.append(f"form: {form}")
+required = [agents, intake]
+if form in ("partial", "full"):
+    required += [index, usage, root / "skill-library" / "evaluation_list.md",
+                 root / "skill-library" / "missed_openings.tsv"]
+for f in required:
     if not f.exists():
-        issues.append(f"missing required file {f.name}")
+        issues.append(f"missing required file {f.relative_to(root)}")
 for f in (agents, intake, index):
     check_placeholders(f)
 # Skill index: path column holds `.../SKILL.md` in backticks or plain.
@@ -87,6 +116,8 @@ for test_tsv in root.rglob("search_test.tsv"):
         if cols[1].strip() not in ids[:5]:
             issues.append(f"search_test miss {test_tsv.name}:{n} {cols[0]}")
 
+for n in notes:
+    print(n)
 print(f"issues: {len(issues)}")
 for i in issues:
     print("-", i)
