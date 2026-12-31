@@ -6,9 +6,9 @@
 
 ## 概要
 
-長く使うAIエージェントのセットアップと運用のためのキットです。使うほど記憶・ルール・スキルが増える前提で、増えた分を常駐から分け、場面が来たら必要なものだけを開く形を、雛形・スキル・ツール一式でまとめています。記憶のデータベース管理は、最初から入れるものではなく、記憶が増えて目次が常駐文脈を圧迫し始めたら移行を検討する段階導入です。
+長く使うAIエージェントのセットアップと運用のためのキットです。使うほど記憶・ルール・スキルが増える前提で、すべてを常駐させると文脈が膨らむため、増えた分を常駐から分け、場面が来たら必要なものだけを開く形を、雛形・スキル・ツール一式でまとめています。引く決まりは、宣言義務とセットでないと守られません。
 
-記憶、ルール、スキルをすべて常駐させると、使うほど文脈が膨らみます。場面限定のものを外へ分け、索引から引く形にすると、常駐分を増やさずに増やせます。引く決まりは、宣言義務とセットでないと守られません。
+記憶のデータベース管理は段階導入です。記憶が少ないうちは既存の記憶のまま始め、増えて目次が常駐文脈を圧迫し始めたら移行を検討します。
 
 記憶をデータベースで管理する仕組みは他にもあります。ここでは、常駐文脈を少なく保つ運用の形として、ルールやスキル、委任や定期ジョブの手順と合わせてまとめています。
 
@@ -17,7 +17,7 @@
 <table>
 <thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
 <tbody>
-<tr><td>記憶の持ち場</td><td>本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れの完了移行・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
+<tr><td>記憶の持ち場</td><td>記憶が増えたら移行を検討する段階導入。本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れの完了移行・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
 <tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。開いたファイル名を宣言する</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/agents/category.md">templates/agents/category.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 <tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を宣言する</td><td><a href="templates/skill-library/INDEX.md">templates/skill-library/INDEX.md</a></td></tr>
 <tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td><a href="skills/skill-intake-review/SKILL.md">skill-intake-review</a></td></tr>
@@ -53,7 +53,7 @@
 
 ## セットアップ
 
-前提はPython 3です。記憶のツールは標準ライブラリのみで動き、類似検索だけ任意でnumpyを使います（無ければ全文検索のみに戻ります）。
+記憶のツールを使う場合の前提はPython 3です。標準ライブラリのみで動き、類似検索だけ任意でnumpyを使います（無ければ全文検索のみに戻ります）。
 
 手順の正本は[SETUP.md](SETUP.md)です。概要は、全体ルールとカテゴリファイル、入口点検表、スキルの索引と置き場所を配置し、配線を確認する形です。記憶のツールと毎日定時の処理、月1回の監査は、記憶の正本をキット側に決めた場合だけ設置します。個人の値や環境固有の内容は雛形へ入れず、実行時の参照にしてください。状態や説明の自動判定は誤判定が多いため、手で付けるものだけにします。記憶データベース本体と控えは公開リポジトリへ入れないでください（.gitignore 済み）。
 
