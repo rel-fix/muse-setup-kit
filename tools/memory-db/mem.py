@@ -121,13 +121,15 @@ def _insert(c, section, summary, body, now, deadline=None, source=None,
     _fts_put(c, cur.lastrowid, summary, body)
     return cur.lastrowid
 
+def _norm_dt(v):
+    return __import__("datetime").datetime.fromisoformat(v).isoformat(timespec="seconds") if v else v
+
 def add(section, summary, body, deadline=None, source=None,
         valid_from=None, recorded_at=None, status="active"):
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
-    for v in (deadline, valid_from, recorded_at):
-        if v:
-            __import__("datetime").datetime.fromisoformat(v)
+    deadline, valid_from, recorded_at = (_norm_dt(deadline), _norm_dt(valid_from),
+                                         _norm_dt(recorded_at))
     c = conn()
     new_id = _insert(c, section, summary, body, _now(), deadline, source,
                      valid_from, recorded_at, status)
@@ -139,6 +141,7 @@ def update(i, summary, body, valid_from=None):
     A fact already closed (valid_to in the past) is not revived by update:
     add a new fact instead, or supersede a still-current one. A future
     valid_to (scheduled close) is kept as is."""
+    valid_from = _norm_dt(valid_from)
     c = conn()
     old = c.execute("SELECT section,summary,body,valid_from,recorded_at,valid_to"
                     " FROM memories WHERE id=?", (i,)).fetchone()
@@ -172,6 +175,7 @@ def supersede(old_id, section, summary, body, valid_from=None):
     """Close an old fact and add its replacement, linked as 'supersedes'.
     The old fact must exist and still be current: a missing or already
     closed old_id raises ValueError and creates nothing."""
+    valid_from = _norm_dt(valid_from)
     c = conn()
     old = c.execute("SELECT valid_to FROM memories WHERE id=?",
                     (old_id,)).fetchone()
@@ -232,6 +236,7 @@ def asof(t, q=None):
     Current rows and closed versions in history are both considered."""
     if len(t) == 10:  # date only means the end of that day
         t += "T23:59:59"
+    t = _norm_dt(t)
     c = conn()
     rows = c.execute(
         "SELECT id,section,summary,body,valid_from,valid_to,recorded_at FROM memories"
@@ -259,7 +264,6 @@ def _current():
 
 def search_fts_only(q, limit=10):
     """Pure FTS, no LIKE fallback (for comparison measurements)."""
-    c = conn(); cur, cur_params = _current()
     if len(q) < 3:
         raise ValueError("query too short to measure FTS")
     _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
@@ -268,6 +272,7 @@ def search_fts_only(q, limit=10):
             raise ValueError("FTS table missing, cannot measure")
     finally:
         _raw.close()
+    c = conn(); cur, cur_params = _current()
     match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
     return c.execute(
         "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
@@ -517,7 +522,7 @@ if __name__ == "__main__":
                 print(r[0], r[1], r[2])
         elif cmd == "close":
             if close(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None):
-                print("scheduled to close" if len(sys.argv) > 3 and sys.argv[3] > _now() else "closed")
+                print("scheduled to close" if len(sys.argv) > 3 and _norm_dt(sys.argv[3]) > _now() else "closed")
             else:
                 print("not found", file=sys.stderr); sys.exit(1)
         elif cmd == "asof":
