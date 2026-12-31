@@ -472,6 +472,9 @@ if __name__ == "__main__":
             relate(int(sys.argv[2]), int(sys.argv[3]),
                    sys.argv[4] if len(sys.argv) > 4 else "supersedes")
             print("related")
+        elif cmd == "relations":
+            for r in relations_list():
+                print(r[0], r[1], r[2])
         elif cmd == "close":
             if close(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None):
                 print("closed")
