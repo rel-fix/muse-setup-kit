@@ -257,15 +257,12 @@ def search_fts_only(q, limit=10):
     """Pure FTS, no LIKE fallback (for comparison measurements)."""
     c = conn(); cur, cur_params = _current()
     if len(q) < 3:
-        return []
+        raise ValueError("query too short to measure FTS")
     match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
-    try:
-        return c.execute(
-            "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
-            f" WHERE mem_fts MATCH ? AND {cur} ORDER BY rank LIMIT ?",
-            (match, *cur_params, limit)).fetchall()
-    except sqlite3.OperationalError:
-        return []
+    return c.execute(
+        "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
+        f" WHERE mem_fts MATCH ? AND {cur} ORDER BY rank LIMIT ?",
+        (match, *cur_params, limit)).fetchall()
 
 def relations_list():
     return conn().execute("SELECT a,b,kind FROM relations ORDER BY a,b").fetchall()
