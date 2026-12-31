@@ -55,7 +55,14 @@ notes.append(f"form: {form}")
 
 required = [agents, intake]
 if form in ("partial", "full"):
-    required += [index, usage, evaluation, missed]
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
+    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
+    if not m:
+        issues.append("skill registry source not recorded in AGENTS.md")
+    elif m.group(1) not in ("登録側", "索引"):
+        issues.append(f"invalid skill registry source: {m.group(1)}")
+    elif m.group(1) == "索引":
+        required += [index, usage, evaluation, missed]
     # todo is required unless AGENTS.md records an existing task manager.
     agents_text = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
     m = re.search(r"todoの置き場所[:：]\s*([^\s、<]+)", agents_text)

@@ -21,7 +21,7 @@ for form, files in forms.items():
     for f in files:
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md\n" if f == "AGENTS.md" else "# x\n")
+        p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md、スキル登録の正本：索引\n" if f == "AGENTS.md" else "# x\n")
     if f.endswith("memory.db"):
         p.unlink(); c = sqlite3.connect(p); c.execute("CREATE TABLE memories(id INTEGER, section TEXT, summary TEXT, body TEXT, status TEXT, valid_from TEXT, valid_to TEXT, uses INTEGER, last_used TEXT, updated TEXT)")
         c.execute("CREATE VIRTUAL TABLE memories_fts USING fts5(summary, body, tokenize='trigram')"); c.commit(); c.close()
@@ -38,12 +38,25 @@ root = pathlib.Path(tempfile.mkdtemp())
 for f in forms["フル"]:
     p = root / f
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("- 導入形：フル、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md\n" if f == "AGENTS.md" else "# x\n")
+    p.write_text("- 導入形：フル、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md、スキル登録の正本：索引\n" if f == "AGENTS.md" else "# x\n")
 (root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶\t1\tx\n")
 (root / "memory-db/memory.db").write_bytes(b"not a database")
 broken = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
 checks.append(("broken db fails", broken.returncode == 1))
+
+# Registry-side source: the four skill files are not required.
+root = pathlib.Path(tempfile.mkdtemp())
+(root / "AGENTS.md").write_text("- 導入形：部分、todoの置き場所：todo.md、スキル登録の正本：登録側\n")
+(root / "intake_checklist.md").write_text("# x\n"); (root / "todo.md").write_text("# x\n")
+reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("registry-side passes without skill files", reg.returncode == 0))
+(root / "AGENTS.md").write_text("- 導入形：部分、todoの置き場所：todo.md\n")
+reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("missing registry record fails", reg.returncode == 1))
+(root / "AGENTS.md").write_text("- 導入形：部分、todoの置き場所：todo.md、スキル登録の正本：不明\n")
+reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("invalid registry record fails", reg.returncode == 1))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)
