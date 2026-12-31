@@ -158,6 +158,7 @@ def close(i, valid_to=None):
     search, and stays readable through `asof`."""
     c = conn(); now = _now()
     end = valid_to or now
+    __import__("datetime").datetime.fromisoformat(end)  # validate format
     cur = c.execute("UPDATE memories SET valid_to=?,"
                     "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
                     " WHERE id=? AND (valid_to IS NULL OR valid_to > ?)",
