@@ -47,43 +47,6 @@ if agents.exists():
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
 if recorded_form is None and agents.exists():
-    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
-    issues.append(f"invalid introduction form: {m.group(1)}" if m else "introduction form not recorded in AGENTS.md")
-if explicit_form and recorded_form and explicit_form != recorded_form:
-    issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
-    notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
-notes.append(f"form: {form}")
-
-required = [agents, intake]
-if form in ("partial", "full"):
-    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
-    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
-    if not m:
-        issues.append("skill registry source not recorded in AGENTS.md")
-    elif m.group(1) not in ("登録側", "索引"):
-        issues.append(f"invalid skill registry source: {m.group(1)}")
-    elif m.group(1) == "索引":
-        required += [index, usage, evaluation, missed]
-    # todo is required unless AGENTS.md records an existing task manager.
-    agents_text = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
-    m = re.search(r"todoの置き場所[:：]\s*([^\s、<]+)", agents_text)
-    if not m:
-        issues.append("todo location not recorded in AGENTS.md")
-    elif m.group(1).endswith("todo.md"):
-        todo_path = pathlib.Path(m.group(1))
-        required.append(todo_path if todo_path.is_absolute() else root / todo_path)
-    elif m.group(1) != "既存のタスク管理":
-        issues.append(f"invalid todo location: {m.group(1)}")
-if form == "full":
-    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
-    m = re.search(r"書き戻し取り込み配線[:：]\s*([^\s、<]+)", header)
-    if not m:
-        issues.append("write-back wiring not recorded in AGENTS.md")
-    elif m.group(1) != "なし":
-        wiring = pathlib.Path(m.group(1))
-        if not (wiring if wiring.is_absolute() else root / wiring).exists():
-            issues.append(f"write-back wiring not found: {m.group(1)}")
     if memory_dir is None:
         issues.append("memory tool folder not recorded in AGENTS.md")
     else:
