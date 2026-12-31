@@ -59,7 +59,9 @@ if form in ("partial", "full"):
     # todo is required unless AGENTS.md records an existing task manager.
     agents_text = agents.read_text(errors="replace") if agents.exists() else ""
     m = re.search(r"todoの置き場所[:：]\s*([^\s、<]+)", agents_text)
-    if m and m.group(1).endswith("todo.md"):
+    if not m:
+        issues.append("todo location not recorded in AGENTS.md")
+    elif m.group(1).endswith("todo.md"):
         todo_path = pathlib.Path(m.group(1))
         required.append(todo_path if todo_path.is_absolute() else root / todo_path)
 if form == "full":
