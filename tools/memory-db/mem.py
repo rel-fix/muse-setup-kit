@@ -199,6 +199,16 @@ def relate(a, b, kind="supersedes"):
     if c.execute("SELECT 1 FROM relations WHERE (a=? AND b=?) OR (a=? AND b=?)",
                  (a, b, b, a)).fetchone():
         raise ValueError("relation already exists")
+    seen, stack = set(), [b]
+    while stack:
+        x = stack.pop()
+        if x == a:
+            raise ValueError("relation cycle")
+        if x in seen:
+            continue
+        seen.add(x)
+        stack += [r[0] for r in c.execute(
+            "SELECT b FROM relations WHERE a=?", (x,)).fetchall()]
     for i in (a, b):
         if c.execute("SELECT 1 FROM memories WHERE id=?", (i,)).fetchone() is None:
             raise ValueError(f"id not found: {i}")
