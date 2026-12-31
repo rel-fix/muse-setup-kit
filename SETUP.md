@@ -11,12 +11,12 @@
 - 既存の自動記憶・自動整理があるか。止められるか。記憶の正本は1つに決め、両方を動かさない。止められる場合はユーザーの承認を得てから止め、記憶をキット側へ移す。止められない場合は記憶の部分を取り込まず、ルールとスキルの部分だけを取り込む（既定）。両方を動かすと、同じ事実が両方に入る二重持ちになり、目次ファイルへ本文が書き戻されて形が崩れる
 
 ## 2. 配置する
-1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリをユーザーの作業に合わせて直す。`<memory-db>` はツールを置いたフォルダに置き換える
+1. `templates/AGENTS.md` を全体ルールとして置き、対応表のカテゴリをユーザーの作業に合わせて直す。記憶を取り込む場合は `<memory-db>` をツールを置いたフォルダに置き換える。取り込まない場合は、全体ルールの記憶の節を既存の記憶の検索方法へ置き換える
 2. `templates/agents/category.md` を複製し、場面限定のルールをカテゴリごとに分ける
 3. `templates/intake_checklist.md` を入口点検表として置き、場面とスキルの対応を直す
 4. `templates/skill-library/INDEX.md` を索引とし、`skills/` の9件を `skill-library/<カテゴリ>/<名前>/` へ置いて索引にpathを登録する（よく使うものだけ常駐側のスキル置き場所へ置く）
-5. `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ（既存のタスク管理を使う場合はその置き場所を全体ルールへ書く）、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く
-6. `tools/memory-db/` を置き、`python3 tools/memory-db/test_mem.py` で動作を確認する（タイムゾーンの確認として `TZ=Asia/Tokyo python3 tools/memory-db/test_mem.py` でも通ること）
+5. `templates/usage.tsv` を `skill-library/usage.tsv`、`templates/evaluation_list.md` を `skill-library/evaluation_list.md`、`templates/todo.md` を全体ルールと同じフォルダ（既存のタスク管理を使う場合はその置き場所を全体ルールへ書く）、`templates/search_test.tsv` を記憶のツールと同じフォルダへ置く（記憶を取り込む場合だけ）
+6. 記憶を取り込む場合だけ `tools/memory-db/` を置き、`python3 tools/memory-db/test_mem.py` で動作を確認する（タイムゾーンの確認として `TZ=Asia/Tokyo python3 tools/memory-db/test_mem.py` でも通ること）
 
 ## 3. 記憶を移す
 
@@ -33,6 +33,8 @@ python3 tools/memory-db/mem.py index
 ```
 
 ## 4. 毎日定時の処理を設置する
+
+記憶を取り込む場合だけ行う。
 - `tools/memory-db/daily.py` を毎日定時に回す。控え作成、期限切れとvalid_to経過分の完了移行、目次の作り直しを行う。消す前に控えを取る
 - systemdの場合は `tools/memory-db/systemd/` の雛形を使い、パスと時刻を環境に合わせて直す
 - 設置後に1回手で実行し、控えと目次が作られることを確認する
@@ -40,7 +42,7 @@ python3 tools/memory-db/mem.py index
 - 月1回の監査：毎月1回（例：月初）の定期タスク／タイマーを置き、sqlite_memory_index の監査基準で記憶を見直し、分類別の件数と削除候補（承認待ち）を報告する。あわせて search_test.tsv の語で検索試験を行い、期待するIDが上位5件に入るか確かめる
 
 ## 5. 配線を確認する
-- 作業開始時に、記憶とスキルを場面を表す語で検索し、語と結果、開いたカテゴリファイル名を宣言する形になっているか
+- 作業開始時に、記憶（取り込まない場合は既存の記憶）とスキルを場面を表す語で検索し、語と結果、開いたカテゴリファイル名を宣言する形になっているか
 - スキルを使ったら使用記録へ日付・名前・場面を残す形になっているか
 - 検索試験：search_test.tsv の語で期待するIDが上位5件に入るか。よく引く語と、言い回しを変えた語の両方を残す
 - 完了報告では、配置したもの、確認したもの、未確認のものを分けて書く
@@ -53,7 +55,7 @@ python3 tools/memory-db/mem.py index
 2. 差分を分ける：雛形（templates/）・スキル（skills/）・ツール（tools/）・説明（README／SETUP／docs）に分け、自分の環境で直した箇所（カテゴリ名、置き場所、個人の値）と重なる分を先に洗う
 3. 控えを取る：置き換えるファイルは日付付きで控えを残し、戻せる形にする。記憶データベース本体は更新対象に含めない
 4. 1ファイルずつ当てる：個人の値や環境固有の直しは残し、キット側の変更だけを取り込む。判断が割れる箇所は、どちらを残すかと理由を記録する
-5. 確かめる：`python3 tools/memory-db/test_mem.py` と検索試験（search_test.tsv の語と期待するID）を回し、入口点検表の対応表と索引のpathが実在するか照合する
+5. 確かめる：記憶を取り込んだ場合は `python3 tools/memory-db/test_mem.py` と検索試験（search_test.tsv の語と期待するID）を回し、入口点検表の対応表と索引のpathが実在するか照合する
 6. 記録する：取り込んだ版（コミットまたは取得日）と、取り込まなかった分と理由を、全体ルールか記憶へ1行残す。問題が出たら控えから戻し、戻したことも記録する
 
 ## 注意
