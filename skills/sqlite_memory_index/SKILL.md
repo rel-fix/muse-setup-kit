@@ -6,6 +6,8 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 # sqlite_memory_index（記憶の目次化）
 
 ## 形
+入口条件：目次が常駐文脈を圧迫し、既存の自動記憶を止められる場合だけ使う。それ以外は既存の記憶を正本とする。
+
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
 - 目次：`MEMORY.md`（IDと1行の説明だけ）
 - ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / asof / index / count / misses / reorg）。定期処理は `<memory-db>/daily.py`
