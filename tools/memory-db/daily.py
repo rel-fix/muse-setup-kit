@@ -47,8 +47,10 @@ if imp.exists():
     seen = {(r[0], r[1]) for r in c.execute("SELECT summary, body FROM memories")}
     seen |= {(r[0], r[1]) for r in c.execute("SELECT summary, body FROM history")} if c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='history'").fetchone() else set()
     for line in imp.read_text(encoding="utf-8").splitlines():
-        if "\t" not in line or "#secret" in line:
+        if "#secret" in line:
             continue
+        if "\t" not in line:
+            print(f"import line skipped (no tab): {line[:80]}"); continue
         summary, body = line.split("\t", 1)
         if (summary, body) not in seen:
             mem_tool.add("import", summary, body); seen.add((summary, body))
