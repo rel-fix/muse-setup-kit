@@ -262,6 +262,12 @@ def search_fts_only(q, limit=10):
     c = conn(); cur, cur_params = _current()
     if len(q) < 3:
         raise ValueError("query too short to measure FTS")
+    _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    try:
+        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone():
+            raise ValueError("FTS table missing, cannot measure")
+    finally:
+        _raw.close()
     match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
     return c.execute(
         "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
