@@ -1,10 +1,12 @@
 # Personal data from running the kit in a cloned folder. Never commit it:
-# the memory database and its backups, the generated/resident index,
+# the memory database and its backups, migration artifacts
+# (memory_migration_*), the generated/resident index,
 # and personal records (usage, missed openings, evaluation list,
 # search test, todo, audit reports, log-copy ledger). Remove a line
 # only when sharing is intended.
 memory.db
 memory_backup_*
+memory_migration_*
 MEMORY*.md
 MEMORY*.md.*.bak
 usage.tsv

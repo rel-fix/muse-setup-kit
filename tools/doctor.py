@@ -462,6 +462,10 @@ if form == "full" and memory_dir is not None:
                      r.returncode != 0
                      and (tmp / "export.jsonl").read_bytes()
                      == _exp_before)
+                r = run(["mem.py", "export", str(tmp / "export.txt")])
+                step("export to a non-.jsonl path is refused",
+                     r.returncode != 0
+                     and not (tmp / "export.txt").exists())
                 env2 = dict(env, MEMORY_DB=str(tmp / "imported.db"))
                 r = run(["mem.py", "import", str(tmp / "export.jsonl")],
                         env=env2)
@@ -1008,7 +1012,7 @@ for unit_root in [root] + ([memory_dir] if memory_dir is not None
 personal = re.compile(
     r"(^|/)((?-i:MEMORY)[^/]*\.md|todo\.md|usage\.tsv|missed_openings\.tsv|"
     r"evaluation_list\.md|memory\.db|search_test\.tsv|log_copies\.tsv|"
-    r"aggregation_start\.txt|memory_backup_[^/]*)(/.*)?$"
+    r"aggregation_start\.txt|memory_backup_[^/]*|memory_migration_[^/]*)(/.*)?$"
     r"|(^|/)audit_[^/]*\.md(/.*)?$"
     r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
     r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*|"

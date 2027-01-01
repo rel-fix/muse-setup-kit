@@ -27,7 +27,8 @@ Usage:
   python3 mem.py waiting             # waiting past deadline (never auto-completed)
   python3 mem.py migrate             # create/migrate the DB explicitly
   python3 mem.py export [path]       # memories+history+relations+search_misses as JSON lines
-                                     # (path must not exist; never overwrites)
+                                     # (path must end in .jsonl, must not exist;
+                                     # never overwrites)
   python3 mem.py import <path>       # import JSON lines into an EMPTY database only
                                      # (merging into existing data is unsupported),
                                      # print old->new id mapping
@@ -1553,6 +1554,14 @@ if __name__ == "__main__":
                 # place exclusively: it appears complete or not at
                 # all, and a file created meanwhile is not replaced.
                 out = pathlib.Path(sys.argv[2])
+                # The export is a personal record under a decidable
+                # name: only a .jsonl path is covered by .gitignore
+                # and the doctor personal-record patterns, so any
+                # other name is refused before anything is created.
+                if not out.name.endswith(".jsonl"):
+                    raise ValueError(
+                        f"export target must end in .jsonl: {out} "
+                        "(other names are unsupported)")
                 if os.path.lexists(out):
                     raise ValueError(
                         f"export target already exists: {out} "

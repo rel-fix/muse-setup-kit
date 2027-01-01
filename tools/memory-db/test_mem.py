@@ -686,6 +686,20 @@ checks.append(("export never overwrites an existing file",
                and stat.S_IMODE(os.stat(_exp_new).st_mode) == 0o600
                and _r3.returncode != 0
                and _exp_new.read_bytes() == _exp_before))
+# Export to a file is JSON lines under a decidable name: a path not
+# ending in .jsonl would escape both .gitignore and the doctor
+# personal-record patterns, so it is refused and nothing is created.
+_exp_bad = []
+for _bad_name in ("memories.txt", "memories.json", "memories.JSONL"):
+    _bad = _exp_dir / _bad_name
+    _rb = subprocess.run([sys.executable,
+                          str(pathlib.Path(__file__).parent / "mem.py"),
+                          "export", str(_bad)],
+                         env=dict(os.environ, MEMORY_DB=str(mem.DB)),
+                         capture_output=True, text=True)
+    _exp_bad.append(_rb.returncode != 0 and not _bad.exists())
+checks.append(("export to a non-.jsonl path is refused, nothing created",
+               all(_exp_bad)))
 _nopat = pathlib.Path(tempfile.mkdtemp())
 shutil.copy(pathlib.Path(__file__).parent / "mem.py", _nopat / "mem.py")
 _r = subprocess.run([sys.executable, str(_nopat / "mem.py"), "add",

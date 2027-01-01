@@ -1501,6 +1501,52 @@ checks.append(("kit skills carry only the general secret sentence",
                    for p in _kit29.glob("skills/*/SKILL.md"))))
 
 
+# Latest review batch: migration and personal-record artifacts have
+# decidable names and places covered by both the kit .gitignore and
+# the doctor personal-record patterns, and the kit does not present
+# them as already gitignored in the placed environment (the kit
+# .gitignore only applies inside the kit clone). The memory skill
+# description carries its entry condition.
+root30 = pathlib.Path(tempfile.mkdtemp())
+place(root30, "最小")
+for _rel in ("memory_migration_20270101_source.md",
+             "memory_migration_20270101_idmap.tsv"):
+    (root30 / _rel).write_text("personal\n")
+subprocess.run(["git", "-C", str(root30), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(root30), "add", "-f",
+                "memory_migration_20270101_source.md",
+                "memory_migration_20270101_idmap.tsv"], check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root30)],
+                   capture_output=True, text=True)
+checks.append(("migration artifacts are personal records when tracked",
+               r.returncode == 1
+               and "personal record tracked by git "
+                   "memory_migration_20270101_source.md" in r.stdout
+               and "personal record tracked by git "
+                   "memory_migration_20270101_idmap.tsv" in r.stdout))
+_kit30 = real_tools.parent.parent
+_readme30 = (_kit30 / "README.md").read_text()
+_setup30 = (_kit30 / "SETUP.md").read_text()
+_docs30 = (_kit30 / "docs/memory-db.md").read_text()
+_gitignore30 = (_kit30 / ".gitignore").read_text().splitlines()
+checks.append(("no already-gitignored claim; placement merges gitignore",
+               ".gitignore 済み" not in _readme30 + _setup30 + _docs30
+               and ".gitignore済み" not in _readme30 + _setup30 + _docs30
+               and "配置先リポジトリの `.gitignore` へ統合" in _setup30
+               and "memory_migration_*" in _gitignore30
+               and "memory_migration_" in _setup30))
+_skill30 = (_kit30 / "skills/sqlite_memory_index/SKILL.md").read_text()
+_desc30 = [l for l in _skill30.splitlines()
+           if l.startswith("description:")][0]
+checks.append(("memory skill description carries the entry condition",
+               "目次が常駐文脈を圧迫し" in _desc30
+               and "既存の自動記憶を止められる場合だけ" in _desc30))
+_intake30 = (_kit30 / "skills/skill-intake-review/SKILL.md").read_text()
+checks.append(("aggregation backups have decidable .bak names",
+               "usage.tsv.YYYYMMDD-HHMMSS.bak" in _intake30
+               and "INDEX.md.YYYYMMDD-HHMMSS.bak" in _intake30))
+
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")

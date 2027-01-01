@@ -1,6 +1,6 @@
 ---
 name: sqlite_memory_index
-description: "記憶の本体をSQLiteへ置き、記録した常駐目次ファイルには検索IDと1行の説明だけを残す。記憶の追加・検索・再編・目次の調整、時間付き事実と類似検索、学びの振り分けと月1回の監査に使う。"
+description: "目次が常駐文脈を圧迫し、既存の自動記憶を止められる場合だけ使う。記憶の本体をSQLiteへ置き、記録した常駐目次ファイルには検索IDと1行の説明だけを残す。記憶の追加・検索・再編・目次の調整、時間付き事実と類似検索、学びの振り分けと月1回の監査に使う。"
 ---
 
 # sqlite_memory_index（記憶の目次化）
@@ -12,7 +12,7 @@ description: "記憶の本体をSQLiteへ置き、記録した常駐目次ファ
 
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at、resident。全文検索はFTS5 trigram）
 - 目次：全体ルール冒頭に記録した常駐目次（常駐段階 resident=1 の分だけIDと1行の説明。resident=0 は目次に出さず検索で引く）。daily.py が MEMORY_INDEX で直接作り直す生成物で、手で足したり直したりしない
-- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / resident / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。秘密パターンの正本は全体ルールと同じフォルダの secret_patterns.txt で（キット原本は templates/secret_patterns.txt）、全導入形で置く（原本と一致させる。mem.pyはその写しを探して読み、欠けると入口で止まる）。export／importはhistoryとrelationsと検索の空振り記録も移す。importは空のデータベース（ファイルが無い、0バイト、または現行スキーマで全表0件）へだけ入り、既存データへの合流は未対応（既存のデータベースは触らず、新しいファイルへ入れる）。exportは既存ファイルへ上書きせず、新しいpathへだけ書く
+- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / resident / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。秘密パターンの正本は全体ルールと同じフォルダの secret_patterns.txt で（キット原本は templates/secret_patterns.txt）、全導入形で置く（原本と一致させる。mem.pyはその写しを探して読み、欠けると入口で止まる）。export／importはhistoryとrelationsと検索の空振り記録も移す。importは空のデータベース（ファイルが無い、0バイト、または現行スキーマで全表0件）へだけ入り、既存データへの合流は未対応（既存のデータベースは触らず、新しいファイルへ入れる）。exportは既存ファイルへ上書きせず、.jsonlで終わる新しいpathへだけ書く（それ以外の名前は拒否する）。移行の生成物（移行元控え・移行用JSON lines・ID対応表）は記憶ツールのフォルダへ memory_migration_YYYYMMDD-HHMMSS_* の名前で置く（手順はSETUP.md「記憶を移す」）
 
 `<memory-db>` はツールを置いたフォルダに置き換える。置いたツールは、キット原本との一致を確認してから実行する（原本と違うものは実行しない。確認はdoctor）。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
 
