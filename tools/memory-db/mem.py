@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""SQLite memory store: body in DB, MEMORY.md keeps only an index.
+"""SQLite memory store: body in DB, the recorded resident index
+file keeps only search ids and one-line summaries.
 
 Usage:
   python3 mem.py search "<term>"     # FTS first, similar-search fills the rest
@@ -7,8 +8,10 @@ Usage:
   python3 mem.py get <id> [--no-touch]  # print body (records use;
                                      # --no-touch is for audits/tests)
   python3 mem.py show <id>           # print body with temporal metadata
-  python3 mem.py add <section> <summary> <body> [deadline YYYY-MM-DD] [--status active|waiting|done] [--source <text>]
+  python3 mem.py add <section> <summary> <body> [deadline YYYY-MM-DD] [--status active|waiting|done] [--source <text>] [--resident 0|1]
   python3 mem.py status <id> <active|waiting|done> [--source <text>]
+  python3 mem.py resident <id> <0|1>  # resident index tier: 1 shown, 0 search-only
+                                     # (waiting / deadline rows cannot be lowered)
   python3 mem.py update <id> <summary> <body>   # previous version goes to history
   python3 mem.py supersede <old_id> <section> <summary> <body>
                                      # close the old fact, add its replacement
@@ -56,6 +59,10 @@ COLUMNS = {
     "source": "TEXT", "uses": "INTEGER DEFAULT 0", "last_used": "TEXT",
     # Temporal facts (added 2026-12-31): see module docstring.
     "valid_from": "TEXT", "valid_to": "TEXT", "recorded_at": "TEXT",
+    # Resident index tier: 1 = listed in the resident index,
+    # 0 = kept out of it and found by search only. Added by column
+    # migration; existing rows default to 1 (shown, as before).
+    "resident": "INTEGER DEFAULT 1",
 }
 
 HISTORY_COLUMNS = {
@@ -250,6 +257,7 @@ def conn(write=False):
     if version < SCHEMA_VERSION:
         c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.execute("UPDATE memories SET status='active' WHERE status IS NULL")
+    c.execute("UPDATE memories SET resident=1 WHERE resident IS NULL")
     if write:
         # Keep the BEGIN IMMEDIATE transaction open: the caller's
         # check-and-write steps then run under the same write lock as
@@ -285,16 +293,26 @@ def _fts_put(c, rowid, summary, body, old=None):
                   (rowid, old[0], old[1]))
     c.execute("INSERT INTO mem_fts(rowid,summary,body) VALUES(?,?,?)", (rowid, summary, body))
 
+def _check_resident(resident, status, deadline):
+    if resident not in (0, 1) or isinstance(resident, bool):
+        raise ValueError(f"bad resident: {resident!r} (0 or 1)")
+    if resident == 0 and (status == "waiting" or deadline):
+        # A pending decision or a deadline must stay visible in the
+        # resident index; lowering it would hide it from every session.
+        raise ValueError("waiting / deadline memories cannot be lowered "
+                         "out of the resident index")
+
 def _insert(c, section, summary, body, now, deadline=None, source=None,
             valid_from=None, recorded_at=None, status="active",
             valid_to=None, created=None, updated=None, uses=0,
-            last_used=None, keep_id=None):
+            last_used=None, keep_id=None, resident=1):
     _check_interval(valid_from or now, valid_to)
+    _check_resident(resident, status, deadline)
     cols = ("id,section,summary,body,created,updated,deadline,status,source,uses,"
-            "last_used,valid_from,valid_to,recorded_at")
+            "last_used,valid_from,valid_to,recorded_at,resident")
     vals = (keep_id, section, summary, body, created or now, updated or now,
             deadline, status, source, uses, last_used,
-            valid_from or now, valid_to, recorded_at or now)
+            valid_from or now, valid_to, recorded_at or now, resident)
     if keep_id is None:
         cols, vals = cols[3:], vals[1:]
     cur = c.execute(
@@ -315,7 +333,7 @@ def _norm_dt(v):
 
 def add(section, summary, body, deadline=None, source=None,
         valid_from=None, recorded_at=None, status="active",
-        allow_secret=False):
+        allow_secret=False, resident=1):
     _require_text("section", section); _require_text("summary", summary)
     _require_text("body", body)
     _check_secret(allow_secret, section, summary, body, source)
@@ -326,7 +344,7 @@ def add(section, summary, body, deadline=None, source=None,
     c = conn(write=True)
     try:
         new_id = _insert(c, section, summary, body, _now(), deadline, source,
-                         valid_from, recorded_at, status)
+                         valid_from, recorded_at, status, resident=resident)
         c.commit(); return new_id
     except BaseException:
         c.rollback(); raise
@@ -755,7 +773,7 @@ def show(i):
     try:
         return c.execute(
             "SELECT id,section,summary,body,valid_from,valid_to,recorded_at,"
-            "status,deadline FROM memories WHERE id=?", (i,)).fetchone()
+            "status,deadline,resident FROM memories WHERE id=?", (i,)).fetchone()
     finally:
         c.close()
 
@@ -771,11 +789,16 @@ def index(c=None):
     own = c is None
     c = c or _read_conn()
     try:
+        # Resident tier: resident=0 rows stay out of the index and are
+        # found by search only. Waiting / deadline rows are always
+        # shown, even if the tier was lowered by a direct edit.
         return c.execute(
             "SELECT id,section,summary FROM memories"
             " WHERE status IN ('active','waiting')"
             " AND (valid_to IS NULL OR valid_to > ?)"
             " AND (valid_from IS NULL OR valid_from <= ?)"
+            " AND (resident IS NULL OR resident=1"
+            "      OR status='waiting' OR deadline IS NOT NULL)"
             " ORDER BY section,id", (_now(), _now())).fetchall()
     finally:
         if own:
@@ -788,10 +811,37 @@ def set_status(i, status, source=None):
     _check_secret(False, source)
     c = conn(write=True)
     try:
+        # Becoming waiting raises the tier back: a pending decision
+        # must be visible in the resident index.
         cur = c.execute("UPDATE memories SET status=?,"
+                        "resident=CASE WHEN ?='waiting' THEN 1 ELSE resident END,"
                         "source=COALESCE(?,source),updated=? WHERE id=?",
-                        (status, source, _now(), i))
+                        (status, status, source, _now(), i))
         c.commit(); return cur.rowcount > 0
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
+
+def set_resident(i, resident):
+    """Set the resident index tier (1 shown, 0 search-only).
+
+    Lowering a waiting or deadline-bearing memory is refused, so a
+    pending decision or deadline cannot be hidden from the index.
+    Search is unaffected either way: lowered rows stay searchable."""
+    _require_id(i)
+    if resident not in (0, 1) or isinstance(resident, bool):
+        raise ValueError(f"bad resident: {resident!r} (0 or 1)")
+    c = conn(write=True)
+    try:
+        row = c.execute("SELECT status,deadline FROM memories WHERE id=?",
+                        (i,)).fetchone()
+        if row is None:
+            c.rollback(); return False
+        _check_resident(resident, row[0], row[1])
+        c.execute("UPDATE memories SET resident=?,updated=? WHERE id=?",
+                  (resident, _now(), i))
+        c.commit(); return True
     except BaseException:
         c.rollback(); raise
     finally:
@@ -904,7 +954,7 @@ def overdue_waiting():
 
 _EXPORT_FIELDS = ("id", "section", "summary", "body", "created", "updated",
                   "deadline", "status", "source", "uses", "last_used",
-                  "valid_from", "valid_to", "recorded_at")
+                  "valid_from", "valid_to", "recorded_at", "resident")
 def export_rows():
     """All migration rows: memories, history, relations, search_misses.
 
@@ -948,6 +998,13 @@ def _pre_import_backup():
     user table must match the source, not just memories.
     """
     if not DB.exists() or DB.stat().st_size == 0:
+        # A WAL/journal sidecar without a main file is leftover state
+        # a fresh database would silently ignore: stop instead.
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = DB.with_name(DB.name + suffix)
+            if sidecar.exists() and sidecar.stat().st_size:
+                raise ValueError(
+                    f"database sidecar without a main file: {sidecar}")
         return None
     c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
@@ -958,12 +1015,16 @@ def _pre_import_backup():
             'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
         ).fetchone()[0] for t in tables}
         version = c.execute("PRAGMA user_version").fetchone()[0]
+        schema = c.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall()
         stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
         for n in range(100):
             dest_path = DB.parent / (
                 f"memory_backup_preimport_{stamp}_{os.getpid()}_{n}.db")
             try:
-                fd = os.open(dest_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                fd = os.open(dest_path,
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             except FileExistsError:
                 continue
             os.close(fd)
@@ -987,10 +1048,25 @@ def _pre_import_backup():
                 if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok" \
                         or check.execute(
                             "PRAGMA user_version").fetchone()[0] != version \
-                        or check_counts != counts:
+                        or check_counts != counts \
+                        or check.execute(
+                            "SELECT type,name,sql FROM sqlite_master"
+                            " ORDER BY type,name").fetchall() != schema:
                     raise ValueError("pre-import backup does not match source")
             finally:
                 check.close()
+            # The backup must survive a crash before the import
+            # writes: fsync the file and its directory.
+            fd = os.open(dest_path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            dir_fd = os.open(DB.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         except BaseException:
             dest_path.unlink(missing_ok=True)
             raise
@@ -1096,10 +1172,17 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
             uses = 0
         if not isinstance(uses, int) or isinstance(uses, bool) or uses < 0:
             raise ValueError(f"import row {n} bad uses: {uses!r}")
+        resident = row.get("resident")
+        if resident is None:
+            resident = 1  # export from before the tier existed
+        try:
+            _check_resident(resident, status, dates["deadline"])
+        except ValueError as e:
+            raise ValueError(f"import row {n} {e}")
         old_id = row.get("id")
         if old_id is not None:
             _require_id(old_id)
-        prepared.append((old_id, row, status, dates, uses))
+        prepared.append((old_id, row, status, dates, uses, resident))
     if len({p[0] for p in prepared if p[0] is not None}) != \
             sum(1 for p in prepared if p[0] is not None):
         raise ValueError("import rows have duplicate ids")
@@ -1122,7 +1205,7 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
     try:
         taken = {r[0] for r in c.execute("SELECT id FROM memories")}
         mapping, by_old = [], {}
-        for old_id, row, status, dates, uses in prepared:
+        for old_id, row, status, dates, uses, resident in prepared:
             keep = old_id if old_id is not None and old_id not in taken else None
             new_id = _insert(
                 c, row["section"], row["summary"], row["body"], _now(),
@@ -1131,7 +1214,8 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
                 recorded_at=dates["recorded_at"], status=status,
                 valid_to=dates["valid_to"], created=dates["created"],
                 updated=dates["updated"], uses=uses,
-                last_used=dates["last_used"], keep_id=keep)
+                last_used=dates["last_used"], keep_id=keep,
+                resident=resident)
             taken.add(new_id)
             mapping.append((old_id, new_id))
             if old_id is not None:
@@ -1208,7 +1292,7 @@ if __name__ == "__main__":
         elif cmd == "show":
             r = show(int(sys.argv[2]))
             if r:
-                print(f"id={r[0]} section={r[1]} status={r[7]} deadline={r[8]}")
+                print(f"id={r[0]} section={r[1]} status={r[7]} deadline={r[8]} resident={r[9]}")
                 print(f"valid_from={r[4]} valid_to={r[5]} recorded_at={r[6]}")
                 print(r[2]); print(r[3])
             else:
@@ -1217,14 +1301,21 @@ if __name__ == "__main__":
             args, opts = sys.argv[2:], {}
             if "--allow-secret" in args:
                 opts["allow_secret"] = True; args.remove("--allow-secret")
-            for flag in ("--status", "--source"):
+            for flag in ("--status", "--source", "--resident"):
                 if flag in args:
                     j = args.index(flag); opts[flag[2:]] = args[j + 1]; del args[j:j + 2]
+            if "resident" in opts:
+                opts["resident"] = int(opts["resident"])
             print(add(args[0], args[1], args[2],
                       deadline=args[3] if len(args) > 3 else None, **opts))
         elif cmd == "status":
             src = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == "--source" else None
             if set_status(int(sys.argv[2]), sys.argv[3], src):
+                print("updated")
+            else:
+                print("not found", file=sys.stderr); sys.exit(1)
+        elif cmd == "resident":
+            if set_resident(int(sys.argv[2]), int(sys.argv[3])):
                 print("updated")
             else:
                 print("not found", file=sys.stderr); sys.exit(1)
@@ -1277,7 +1368,12 @@ if __name__ == "__main__":
             text = "".join(json.dumps(r, ensure_ascii=False) + "\n"
                            for r in export_rows())
             if len(sys.argv) > 2:
-                pathlib.Path(sys.argv[2]).write_text(text, encoding="utf-8")
+                out = pathlib.Path(sys.argv[2])
+                fd = os.open(out, os.O_CREAT | os.O_TRUNC | os.O_WRONLY,
+                             0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+                out.chmod(0o600)
             else:
                 sys.stdout.write(text)
         elif cmd == "import":

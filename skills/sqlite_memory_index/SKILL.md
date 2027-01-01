@@ -1,6 +1,6 @@
 ---
 name: sqlite_memory_index
-description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行の説明だけを残す。記憶の追加・検索・再編・目次の調整、時間付き事実と類似検索、学びの振り分けと月1回の監査に使う。"
+description: "記憶の本体をSQLiteへ置き、記録した常駐目次ファイルには検索IDと1行の説明だけを残す。記憶の追加・検索・再編・目次の調整、時間付き事実と類似検索、学びの振り分けと月1回の監査に使う。"
 ---
 
 # sqlite_memory_index（記憶の目次化）
@@ -8,9 +8,9 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 ## 形
 入口条件：目次が常駐文脈を圧迫し、既存の自動記憶を止められる場合だけ使う。それ以外は既存の記憶を正本とする。
 
-- 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
-- 目次：全体ルール冒頭に記録した常駐目次（IDと1行の説明だけ）。daily.py が MEMORY_INDEX で直接作り直す生成物で、手で足したり直したりしない
-- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。export／importはhistoryとrelationsと検索の空振り記録も移し、importは移行先に既存のデータベースファイルがあれば（既知の表が空でも）先に控えを作って全表の件数で照合する
+- 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at、resident。全文検索はFTS5 trigram）
+- 目次：全体ルール冒頭に記録した常駐目次（常駐段階 resident=1 の分だけIDと1行の説明。resident=0 は目次に出さず検索で引く）。daily.py が MEMORY_INDEX で直接作り直す生成物で、手で足したり直したりしない
+- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / resident / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。export／importはhistoryとrelationsと検索の空振り記録も移し、importは移行先に既存のデータベースファイルがあれば（既知の表が空でも）先に控えを作って全表の件数で照合する
 
 `<memory-db>` はツールを置いたフォルダに置き換える。置いたツールは、キット原本との一致を確認してから実行する（原本と違うものは実行しない。確認はdoctor）。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
 
@@ -27,7 +27,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 ## 注意
 - 環境側の自動の記憶整理が目次ファイルと日次メモだけを対象にする場合、データベース内の本文はその整理に乗らない。再編は自前の定期処理で担う
 - 目次だけになると開き忘れが文脈の欠けになる。検索を作業開始時の手順に入れ、入口点検表の宣言の段階とセットにする。引く決まりは、宣言とセットでないと守られない
-- 移行前のMEMORY.mdは控えを残してから移行する。移行前後の件数、目次の行数、検索試験、doctorで照合し、合わない場合は控えから戻して原因を直す（手順はSETUP.md「記憶を移す」）
+- 移行前の目次ファイルは控えを残してから移行する。移行前後の件数、目次の行数、検索試験、doctorで照合し、合わない場合は控えから戻して原因を直す（手順はSETUP.md「記憶を移す」）
 
 ## 規模の例
 - 移行前：本文込みの目次ファイルが数十KB規模になることがある
@@ -35,9 +35,10 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 
 ## 属性
 - deadline：期限。activeは過ぎたら再編で完了へ移し目次から外す。waiting（判断待ち）は期限を過ぎても自動で完了にせず、過ぎたIDを報告するだけにする。ただしvalid_toを過ぎたwaitingは事実の終了として完了へ移る（期限とvalid_toは別物）。期限は自動抽出せず、addの期限引数で明示して入れる（出来事の日付と混同しない）
-- status：active／waiting（判断待ち）／done（完了）。目次に出すのはactiveとwaitingだけ。付ける手段は `add --status` と `status <id> <状態>`
+- status：active／waiting（判断待ち）／done（完了）。目次に出すのはactiveとwaitingのうち常駐段階を下げていない分だけ。付ける手段は `add --status` と `status <id> <状態>`
+- resident：常駐目次に出す／出さないの段階。1は目次に出す（既定）、0は目次に出さず検索でだけ引く。付ける手段は `add --resident 0|1` と `resident <id> 0|1`。waiting（判断待ち）と期限付きは下げられない（ツールが拒否し、waitingになった時点で段階は1へ戻る）。下げても検索（全文・類似）では引ける。既存データベースへは列追加で移行し、既存の行は1（出す）になる。export／importでも段階は保たれる
 - source：本人／メール等。出所が推測のものは確定として扱わない。付ける手段は `add --source` と `status <id> <状態> --source`
-- uses・last_used：開かれた回数と日。長く開かれていないものは目次から下げ、よく開くものは常駐側へ上げる判断材料にする
+- uses・last_used：開かれた回数と日。長く開かれていないものは常駐段階を下げる（resident=0）、よく開くものは上げる（resident=1）判断材料にする。判断は月1回監査の残す基準で行い、機械処理では自動で下げない
 
 ## 検索の空振り・履歴・関連
 - search_misses：引いて見つからなかった語を記録し、目次の説明へ足すべき言葉を判断する材料にする
@@ -81,7 +82,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
   - 古い：valid_to を過ぎた、置き換え済みのもの。消さずに close／supersede／status=done で閉じ、asof で引ける形を保つ
   - 判断待ち期限超過：waiting で deadline を過ぎ、valid_to は過ぎていないもの（`mem.py waiting` でIDを出す）。分類は排他的で、この分類に入ったものは古い・重複・低価値・冗長・孤立のどれにも重ねて数えず、それらを理由に閉じたり削除候補にしたりしない。valid_to も過ぎた waiting は事実の終了として「古い」側で数え、daily／reorg が完了へ移す。判断がまだ要るか、期限を延ばすか、判断自体が不要になったかをユーザーに確認し、不要と決まった場合だけ承認を得て閉じる。監査報告では分類別件数とは分けて数える
   - 重複：同じ内容が複数あるもの。残す1件へ内容を寄せ、旧い方は supersede で閉じて relations の supersedes で結ぶ。統合先が既にある場合は新規を作らず、relate で関係だけを結び、旧い方は close で閉じる（閉じないと目次と検索に残る）
-  - 低価値：残す基準のどれも満たさないもの。目次から下げる、または完了・削除の候補にする。削除は承認を得てから行う
+  - 低価値：残す基準のどれも満たさないもの。常駐段階を下げる（`resident <id> 0`。検索では引ける形で残す）、または完了・削除の候補にする。waitingと期限付きは下げない。残す基準を満たすようになった下げ済みは段階を上げ直す。削除は承認を得てから行う
   - 冗長：説明や本文が長く、開く判断や読み取りの邪魔になるもの。要約と本文を短くし、前の版は history に残す
   - 孤立：検索する語も思い浮かばず、案件も終わっているもの。説明へ検索語を足す、または閉じる候補にする
 - 早期終了：判断待ち期限超過は早期終了の判定に数えず、件数に関わらずIDを報告する。監査で直すものが3件未満なら、その回は整理の変更をせず、分類別の件数だけ記録して終了する。理由：小さい変更の繰り返しで記録が揺れるのを防ぐため。ただし事実と異なる記述や矛盾は件数に関わらずその場で直し、期限切れ等の機械処理は通常どおり行う

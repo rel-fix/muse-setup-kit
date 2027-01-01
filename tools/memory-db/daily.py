@@ -66,7 +66,7 @@ try:
     backup_tmp = db.with_name(f".memory_backup_{stamp}.tmp")
     raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     raw.execute("PRAGMA busy_timeout=5000")
-    os.close(os.open(backup_tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    os.close(os.open(backup_tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     dest = sqlite3.connect(f"file:{backup_tmp}?mode=rw", uri=True)
     try:
         raw.backup(dest)
@@ -117,8 +117,9 @@ try:
         c.rollback(); raise
     finally:
         c.close()
-    lines = ["# MEMORY.md", "",
-             "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
+    lines = [f"# {index_path.name}", "",
+             "記憶の本体はSQLite。ここには常駐目次に出す分の検索IDと1行の説明だけを置く"
+             "（段階を下げた分は検索で引く。waitingと期限付きは下げられない）。"
              f"本文は `python3 {base / 'mem.py'} get <id>` で読む。", ""]
     cur = ""
     for i, sec, summary in rows:

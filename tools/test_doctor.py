@@ -32,13 +32,13 @@ contents = {
     "todo.md": "# Todo\n期限のある行動。\n| 期限 | 内容 | 状態 |\n|---|---|---|\n",
     "agents/cat.md": "# カテゴリ\n",
     "skill-library/example/SKILL.md": "---\nname: example\ndescription: \"例示用のスキルで、配置確認だけに使う。\"\n---\n# example\n安全側の最低限は全体ルールを参照する。\n",
-    "memory-db/MEMORY_index.md": "# MEMORY.md\n",
+    "memory-db/MEMORY_index.md": "# MEMORY_index.md\n",
 }
 MEMORIES_DDL = ("CREATE TABLE memories(id INTEGER PRIMARY KEY, section TEXT,"
                 " summary TEXT, body TEXT, created TEXT, updated TEXT,"
                 " deadline TEXT, status TEXT, source TEXT, uses INTEGER,"
                 " last_used TEXT, valid_from TEXT, valid_to TEXT,"
-                " recorded_at TEXT)")
+                " recorded_at TEXT, resident INTEGER DEFAULT 1)")
 def make_db(path, rows=()):
     path.unlink(missing_ok=True)
     c = sqlite3.connect(path)
@@ -174,7 +174,7 @@ root = pathlib.Path(tempfile.mkdtemp())
 place(root, "フル")
 dbp = root / "memory-db/memory.db"
 make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
-(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root / "memory-db/MEMORY_index.md").write_text("# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 (root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("valid search test row passes", r.returncode in (0, 3)))
@@ -210,8 +210,8 @@ checks.append(("stale fts content fails",
 (root / "memory-db/memory-db-daily.service").unlink()
 (root / "memory-db/memory-db-daily.timer").write_text("[Timer]\nOnCalendar=daily\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
-checks.append(("timer without service fails",
-               r.returncode == 1 and "timer without service" in r.stdout))
+checks.append(("timer without service is not judged by doctor",
+               "timer without service" not in r.stdout))
 (root / "AGENTS.md").write_text(header_for("フル").replace("データベース", "既存の記憶"))
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("memory source contradicting form fails",
@@ -237,16 +237,17 @@ c.commit(); c.close()
     + str(root / "memory-db/daily.py") + "\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
-checks.append(("timer without Install fails",
-               r.returncode == 1 and "timers.target" in r.stdout))
+checks.append(("timer without Install is not judged by doctor",
+               r.returncode in (0, 3)
+               and "timers.target" not in r.stdout))
 (root / "memory-db/memory-db-daily.timer").write_text(
     "[Unit]\n[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n")
-(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n- [99] s: 無い\n")
+(root / "memory-db/MEMORY_index.md").write_text("# MEMORY_index.md\n- [99] s: 無い\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
 checks.append(("memory index mismatch fails",
                r.returncode == 1 and "memory index ids differ" in r.stdout))
-(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root / "memory-db/MEMORY_index.md").write_text("# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 c = sqlite3.connect(dbp)
 c.execute("DROP TABLE mem_fts")
 c.execute("CREATE VIRTUAL TABLE mem_fts USING fts5(summary, body,"
@@ -293,23 +294,23 @@ shutil.copy(real_tools / "mem.py", root / "memory-db/mem.py")
     + str(root / "memory-db/daily.py") + "\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
-checks.append(("systemd comment section fails",
-               r.returncode == 1 and "without [Unit]" in r.stdout))
+checks.append(("systemd comment section is not judged by doctor",
+               "without [Unit]" not in r.stdout))
 (root / "memory-db/memory-db-daily.service").write_text(
     "[Unit]\nExecStart=/usr/bin/python3 " + str(root / "memory-db/daily.py")
     + "\n[Service]\nType=oneshot\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
-checks.append(("systemd ExecStart in wrong section fails",
-               r.returncode == 1 and "without ExecStart" in r.stdout))
+checks.append(("systemd ExecStart section is not judged by doctor",
+               "without ExecStart" not in r.stdout))
 (root / "memory-db/memory-db-daily.service").write_text(
     "[Unit]\n[Service]\nType=oneshot\n"
     "Environment=MEMORY_INDEX=/tmp/elsewhere.md\n"
     "ExecStart=/usr/bin/python3 " + str(root / "memory-db/daily.py") + "\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
-checks.append(("systemd MEMORY_INDEX mismatch fails",
-               r.returncode == 1 and "MEMORY_INDEX differs" in r.stdout))
+checks.append(("systemd MEMORY_INDEX is manual-check territory",
+               "MEMORY_INDEX differs" not in r.stdout))
 (root / "memory-db/memory-db-daily.service").write_text(
     "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
     + str(root / "memory-db/daily.py") + "\n")
@@ -324,13 +325,13 @@ checks.append(("stale extra fts terms fail",
                r.returncode == 1 and "mem_fts contents differ" in r.stdout))
 make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
 (root / "memory-db/MEMORY_index.md").write_text(
-    "# MEMORY.md\n## s\n- [1] 違う説明\n")
+    "# MEMORY_index.md\n## s\n- [1] 違う説明\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
 checks.append(("memory index summary mismatch fails",
                r.returncode == 1 and "memory index ids differ" in r.stdout))
 (root / "memory-db/MEMORY_index.md").write_text(
-    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+    "# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 fake = "ghp_" + "A" * 24
 c = sqlite3.connect(dbp)
 c.execute("UPDATE memories SET body=? WHERE id=1", ("token " + fake,))
@@ -367,7 +368,7 @@ root = pathlib.Path(tempfile.mkdtemp())
 place(root, "フル")
 dbp = root / "memory-db/memory.db"
 make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
-(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root / "memory-db/MEMORY_index.md").write_text("# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 (root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 def run_doctor():
     return subprocess.run([sys.executable, str(doctor), str(root)],
@@ -407,8 +408,9 @@ svc.write_text("[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
 (root / "memory-db/memory-db-daily.timer").write_text(
     "[Unit]\n[Timer]\nOnCalendar=*-*-* 25:99:00\n[Install]\nWantedBy=timers.target\n")
 r = run_doctor()
-checks.append(("systemd calendar out of range fails",
-               r.returncode == 1 and "out of range" in r.stdout))
+checks.append(("systemd calendar is not judged by doctor",
+               r.returncode in (0, 3)
+               and "out of range" not in r.stdout))
 (root / "memory-db/memory-db-daily.timer").write_text(
     "[Unit]\n[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n")
 drop = root / "memory-db/memory-db-daily.service.d"
@@ -416,12 +418,14 @@ drop.mkdir()
 (drop / "10-override.conf").write_text(
     "[Service]\nEnvironment=MEMORY_DB=/tmp/elsewhere.db\n")
 r = run_doctor()
-checks.append(("systemd drop-in MEMORY_DB mismatch fails",
-               r.returncode == 1 and "MEMORY_DB differs" in r.stdout))
+checks.append(("systemd drop-in MEMORY_DB is not judged by doctor",
+               r.returncode in (0, 3)
+               and "MEMORY_DB differs" not in r.stdout))
 (drop / "10-override.conf").write_text("[Service]\nExecStart=\n")
 r = run_doctor()
-checks.append(("systemd drop-in ExecStart reset fails",
-               r.returncode == 1 and "without ExecStart" in r.stdout))
+checks.append(("systemd drop-in ExecStart reset is not judged",
+               r.returncode in (0, 3)
+               and "without ExecStart" not in r.stdout))
 shutil.rmtree(drop)
 # Search test: bigram overlap alone must not pass; similar: rows are
 # reported as unchecked, not passed.
@@ -471,8 +475,8 @@ shutil.copy(real_tools / "daily.py", root / "memory-db/daily.py")
 svc = root / "memory-db/memory-db-daily.service"
 if svc.exists():
     r = run_doctor()
-    checks.append(("systemd enablement unverified outside unit dir",
-                   "enablement unverified" in r.stdout))
+    checks.append(("placed systemd copy alone is not wiring judgement",
+                   "enablement unverified" not in r.stdout))
 (root / "agents/cat.md").write_text("# カテゴリ\nパスワード：hunter2secret\n")
 r = run_doctor()
 checks.append(("secret in category file fails without quoting",
@@ -502,7 +506,7 @@ place(root3, "フル")
 make_db(root3 / "memory-db/memory.db",
         [(1, "s", "記憶の要約", "記憶の本文です", "active")])
 (root3 / "memory-db/MEMORY_index.md").write_text(
-    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+    "# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 (root3 / "memory-db/search_test.tsv").write_text(
     "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 (root3 / "AGENTS.md").write_text(
@@ -554,7 +558,7 @@ place(root4, "フル")
 make_db(root4 / "memory-db/memory.db",
         [(1, "s", "記憶の要約", "記憶の本文です", "active")])
 (root4 / "memory-db/MEMORY_index.md").write_text(
-    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+    "# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 (root4 / "memory-db/search_test.tsv").write_text(
     "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 (root4 / "memory-db/memory-db-daily.service").write_text(
@@ -565,15 +569,17 @@ make_db(root4 / "memory-db/memory.db",
     "WantedBy=timers.target\n")
 r = subprocess.run([sys.executable, str(doctor), str(root4)],
                    capture_output=True, text=True)
-checks.append(("weekly daily timer fails",
-               r.returncode == 1 and "not effectively daily" in r.stdout))
+checks.append(("weekly placed timer is not judged by doctor",
+               r.returncode in (0, 3)
+               and "not effectively daily" not in r.stdout))
 (root4 / "memory-db/memory-db-daily.timer").write_text(
     "[Unit]\n[Timer]\nOnCalendar=Mon *-*-* 04:00\n[Install]\n"
     "WantedBy=timers.target\n")
 r = subprocess.run([sys.executable, str(doctor), str(root4)],
                    capture_output=True, text=True)
-checks.append(("weekday-only daily timer fails",
-               r.returncode == 1 and "not effectively daily" in r.stdout))
+checks.append(("weekday-only placed timer is not judged",
+               r.returncode in (0, 3)
+               and "not effectively daily" not in r.stdout))
 (root4 / "memory-db/memory-db-daily.timer").write_text(
     "[Unit]\n[Timer]\nOnCalendar=daily\nUnit=other.service\n"
     "[Install]\nWantedBy=timers.target\n")
@@ -581,8 +587,9 @@ checks.append(("weekday-only daily timer fails",
     "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n")
 r = subprocess.run([sys.executable, str(doctor), str(root4)],
                    capture_output=True, text=True)
-checks.append(("daily timer targeting other service fails",
-               r.returncode == 1 and "does not target the daily" in r.stdout))
+checks.append(("timer target is not judged by doctor",
+               r.returncode in (0, 3)
+               and "does not target the daily" not in r.stdout))
 (root4 / "memory-db/memory-db-daily.timer").write_text(
     "[Unit]\n[Timer]\nOnCalendar=*-*-* 04:00\n[Install]\n"
     "WantedBy=timers.target\n")
@@ -631,7 +638,7 @@ place(root6, "フル")
 make_db(root6 / "memory-db/memory.db",
         [(1, "s", "記憶の要約", "記憶の本文です", "active")])
 (root6 / "memory-db/MEMORY_index.md").write_text(
-    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+    "# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 (root6 / "memory-db/search_test.tsv").write_text(
     "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 (root6 / "AGENTS.md").write_text(
@@ -651,8 +658,8 @@ env = dict(__import__("os").environ,
            MUSE_DOCTOR_SYSTEMD_DIRS=f"{high}:{low}")
 r = subprocess.run([sys.executable, str(doctor), str(root6)],
                    capture_output=True, text=True, env=env)
-checks.append(("systemd high-priority weekly is not masked by low daily",
-               r.returncode == 1 and "not effectively daily" in r.stdout
+checks.append(("installed weekly timer is unverified, not passed",
+               r.returncode == 3 and "not effectively daily" not in r.stdout
                and "effective config unverified" in r.stdout))
 write_units(high, "daily")
 write_units(low, "weekly")
@@ -684,7 +691,7 @@ checks.append(("installed daily units with existing-scheduler record "
 # skill, an intake-table skill missing from the index, and the
 # recorded index tracked by git under a non-MEMORY name: all in one
 # breaking fixture, each reported by its own message.
-(root6 / "resident.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root6 / "resident.md").write_text("# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
 (root6 / "AGENTS.md").write_text(
     header_for("フル").replace("既存の定期実行", "systemd").replace(
         "memory-db/MEMORY_index.md", "resident.md")
@@ -783,6 +790,81 @@ r = subprocess.run([sys.executable, str(kit_tmp / "tools/doctor.py"),
                     str(root8)], capture_output=True, text=True)
 checks.append(("unreadable secret pattern tuple is unverified",
                r.returncode == 3 and "secret scan unverified" in r.stdout))
+
+# Resident tier: a lowered memory is out of the resident index (and
+# doctor reconciliation agrees), but a lowered waiting memory is an
+# issue even though the index generation would still show it.
+root9 = pathlib.Path(tempfile.mkdtemp())
+place(root9, "フル")
+make_db(root9 / "memory-db/memory.db",
+        [(1, "s", "出す要約", "出す本文です", "active"),
+         (2, "s", "下げる要約", "下げる本文です", "active")])
+c = sqlite3.connect(root9 / "memory-db/memory.db")
+c.execute("UPDATE memories SET resident=0 WHERE id=2")
+c.commit(); c.close()
+(root9 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY_index.md\n## s\n- [1] 出す要約\n")
+(root9 / "memory-db/search_test.tsv").write_text(
+    "query\texpected_id\tnote\n下げる要約\t2\tx\n")
+r = subprocess.run([sys.executable, str(doctor), str(root9)],
+                   capture_output=True, text=True)
+checks.append(("lowered memory out of resident index passes",
+               r.returncode in (0, 3)
+               and "memory index ids differ" not in r.stdout))
+c = sqlite3.connect(root9 / "memory-db/memory.db")
+c.execute("UPDATE memories SET status='waiting' WHERE id=2")
+c.commit(); c.close()
+(root9 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY_index.md\n## s\n- [1] 出す要約\n- [2] 下げる要約\n")
+r = subprocess.run([sys.executable, str(doctor), str(root9)],
+                   capture_output=True, text=True)
+checks.append(("lowered waiting memory fails",
+               r.returncode == 1
+               and "waiting/deadline memory lowered" in r.stdout))
+
+# Latest review: index heading must match the recorded name, a
+# duplicate record in a table row is a contradiction, minimal form
+# with registry-side source must not carry index-side records, an
+# archive record is secret-scan unverified, and a placed folder
+# outside any git repository is personal-exclusion unverified.
+root10 = pathlib.Path(tempfile.mkdtemp())
+place(root10, "フル")
+make_db(root10 / "memory-db/memory.db",
+        [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root10 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root10 / "memory-db/search_test.tsv").write_text(
+    "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
+r = subprocess.run([sys.executable, str(doctor), str(root10)],
+                   capture_output=True, text=True)
+checks.append(("index heading differing from recorded name fails",
+               r.returncode == 1
+               and "index heading differs" in r.stdout))
+checks.append(("no git repository is personal-exclusion unverified",
+               "no git repository covers" in r.stdout))
+(root10 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
+(root10 / "AGENTS.md").write_text(
+    header_for("フル") + "\n| 導入形：最小 | x |\n")
+r = subprocess.run([sys.executable, str(doctor), str(root10)],
+                   capture_output=True, text=True)
+checks.append(("duplicate record in a table row fails",
+               r.returncode == 1
+               and "header record duplicated" in r.stdout))
+(root10 / "AGENTS.md").write_text(header_for("フル"))
+(root10 / "records.zip").write_bytes(b"PK\x03\x04")
+r = subprocess.run([sys.executable, str(doctor), str(root10)],
+                   capture_output=True, text=True)
+checks.append(("archive record is secret-scan unverified",
+               r.returncode == 3
+               and "unscannable record records.zip" in r.stdout))
+root11 = pathlib.Path(tempfile.mkdtemp())
+place(root11, "最小")
+(root11 / "usage.tsv").write_text(contents["skill-library/usage.tsv"])
+r = subprocess.run([sys.executable, str(doctor), str(root11)],
+                   capture_output=True, text=True)
+checks.append(("minimal registry-side with index record fails",
+               r.returncode == 1 and "index-side record placed" in r.stdout))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)

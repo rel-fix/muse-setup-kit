@@ -12,16 +12,12 @@ mem.py/daily.py/test_mem.py and kit skills must match the kit
 originals next to this script (identity and schema version), and
 whether the tools actually work is checked by running the placed
 copies in a temporary folder against a temporary database. systemd
-units are judged by their effective configuration (drop-ins merged);
-enablement and whether the daily timer is actually firing are only
-judged when the unit sits in a systemd unit directory and systemd
-answers, otherwise they are reported as unverified (未確認), not as
-passed. Unit search order is effective priority order (first copy
-wins, as systemd loads it); copies in both the user and system
-scopes, shadowed copies, and drop-ins in another unit directory
-make the effective configuration ambiguous for this check, so they
-are reported unverified instead of being judged from the wrong
-copy. Entities outside the placed folder (existing memory, existing
+effective configuration, enablement, and timer liveness are not
+judged here (a partial model of systemd kept passing or failing
+the wrong copy); they are reported as unverified (未確認) for a
+manual systemctl check. Doctor only catches the wiring accident:
+wiring recorded as systemd with no daily unit installed in a
+systemd unit directory, or masked there. Entities outside the placed folder (existing memory, existing
 task management, registry-side registration, an existing scheduler,
 a log location that does not exist here) are likewise unverified,
 never a silent pass. Safety/429 wording has one source of truth (the overall
@@ -37,7 +33,7 @@ Exit code: 0 = checked and clean, 1 = issues found, 2 = usage
 error, 3 = no issues but something is unverified (未確認), so an
 unverified item never reads as a pass to a caller.
 """
-import argparse, ast, datetime, os, pathlib, re, shlex, shutil, sqlite3, subprocess, sys, tempfile
+import argparse, ast, datetime, os, pathlib, re, shutil, sqlite3, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
@@ -64,14 +60,14 @@ if agents.is_file():
     m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
     if m:
         recorded_form = form_names[m.group(1)]
-    m = re.search(r"記憶ツールの置き場所[:：]\s*([^\s、<]+)", text)
+    m = re.search(r"記憶ツールの置き場所[:：]\s*([^、<\n]+?)(?=[、\n]|$)", text)
     if m:
-        memory_dir = pathlib.Path(m.group(1))
+        memory_dir = pathlib.Path(m.group(1).strip())
         if not memory_dir.is_absolute():
             memory_dir = root / memory_dir
-    m = re.search(r"記憶目次の置き場所[:：]\s*([^\s、<]+)", text)
+    m = re.search(r"記憶目次の置き場所[:：]\s*([^、<\n]+?)(?=[、\n]|$)", text)
     if m:
-        index_file = pathlib.Path(m.group(1))
+        index_file = pathlib.Path(m.group(1).strip())
         if not index_file.is_absolute():
             index_file = root / index_file
 wiring = None
@@ -127,8 +123,8 @@ if agents.is_file():
         # A second record line anywhere in the file (not only in the
         # first 10 lines) is a contradictory record, not prose: prose
         # mentions do not start a bullet with the label.
-        bullet = len(re.findall(r"(?m)^\s*-\s*" + re.escape(label)
-                                + r"[:：]", agents_all))
+        bullet = len(re.findall(r"(?m)^\s*(?:[-*|>]\s*)?"
+                                + re.escape(label) + r"[:：]", agents_all))
         if len(re.findall(re.escape(label) + r"[:：]", header)) > 1 \
                 or bullet > 1:
             issues.append(f"header record duplicated: {label}")
@@ -340,6 +336,16 @@ if form == "full" and memory_dir is not None:
                 r = run(["mem.py", "search", "doctor確認の要約"])
                 step("search finds added memory",
                      r.returncode == 0 and active_id in r.stdout)
+                r = run(["mem.py", "add", "doctor確認", "下げた要約",
+                         "下げた本文です", "--resident", "0"])
+                lowered_id = r.stdout.strip()
+                step("add lowered out of resident index",
+                     r.returncode == 0 and lowered_id.isdigit())
+                r = run(["mem.py", "search", "下げた要約"])
+                step("search finds lowered memory",
+                     r.returncode == 0 and lowered_id in r.stdout)
+                r = run(["mem.py", "resident", waiting_id, "0"])
+                step("waiting cannot be lowered", r.returncode != 0)
                 before = (tmp / "memory.db").read_bytes()
                 r = run(["mem.py", "search", "doctor確認の要約"])
                 step("read does not migrate or rewrite the database",
@@ -356,7 +362,8 @@ if form == "full" and memory_dir is not None:
                     errors="replace") if (tmp / "MEMORY_index.md").exists() else ""
                 step("daily regenerates the resident index",
                      f"[{active_id}]" in index_text
-                     and f"[{waiting_id}]" in index_text)
+                     and f"[{waiting_id}]" in index_text
+                     and f"[{lowered_id}]" not in index_text)
                 c = sqlite3.connect(f"file:{tmp / 'memory.db'}?mode=ro",
                                     uri=True)
                 status = c.execute("SELECT status FROM memories WHERE id=?",
@@ -409,7 +416,7 @@ if form == "full" and memory_dir is not None:
 # Branch artifacts: registry-side source of truth must not also carry
 # the index-side records (double registration), and the memory skill
 # belongs only to the full form.
-if form in ("partial", "full") and agents.is_file():
+if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
     if m and m.group(1) == "登録側":
@@ -601,349 +608,80 @@ if evaluation.is_file():
             if len(cells) >= 2 and cells[1] not in ("候補", "精査済み", "取り込み済み", "見送り"):
                 issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
 
-# systemd units, when placed (under root or the memory tool folder):
-# parsed by section (comments and keys in the wrong section do not
-# count), no template placeholder may remain, a service needs an
-# ExecStart in [Service] whose absolute targets exist, and a timer
-# needs OnCalendar in [Timer], WantedBy=timers.target in [Install],
-# and its service. A daily service must run the recorded daily.py
-# with MEMORY_INDEX pointing at the recorded resident index.
-def parse_unit(text):
-    sections, current = {}, None
-    lines, buf = [], ""
-    for raw in text.splitlines():
-        buf += raw.rstrip()
-        if buf.endswith("\\"):
-            buf = buf[:-1]; continue
-        lines.append(buf); buf = ""
-    if buf:
-        lines.append(buf)
-    for line in lines:
-        line = line.strip()
-        if not line or line[0] in "#;":
-            continue
-        m = re.fullmatch(r"\[([^\]]+)\]", line)
-        if m:
-            current = m.group(1); sections.setdefault(current, []); continue
-        if current is None or "=" not in line:
-            return None
-        key, value = line.split("=", 1)
-        sections[current].append((key.strip(), value.strip()))
-    return sections
-
-def unit_values(sections, section, key):
-    return [v for k, v in sections.get(section, []) if k == key]
-
-unit_dirs = [root] + ([memory_dir] if memory_dir is not None and memory_dir.is_dir() else [])
-# Also look where systemd actually loads units from: a unit copy left
-# in the placed folder is not daily wiring. Search order is
-# effective priority order: systemd loads the first copy it finds,
-# so the first directory wins (the previous last-wins selection
-# judged a shadowed copy and could pass a weekly/masked effective
-# unit). User and system scopes are separate managers: copies in
-# both scopes, shadowed copies, and drop-ins in another unit
-# directory make the effective configuration ambiguous for this
-# check, so they are unverified (未確認), never judged from the
-# wrong copy and never a silent pass. MUSE_DOCTOR_SYSTEMD_DIRS
-# (colon-separated, priority order, scope unknown) overrides the
-# search dirs, for tests/fixtures.
+# systemd daily wiring: doctor judges only what it can decide
+# without reimplementing systemd. Effective configuration (search
+# priority, drop-ins in every directory, EnvironmentFile, specifiers),
+# enablement, and whether the timer actually fires repeatedly passed
+# or failed on a partial model of systemd, so that judgement is cut:
+# it is reported unverified (未確認, exit 3) for a manual check with
+# `systemctl --user cat/is-enabled/list-timers` (or the system
+# manager), never as a pass. What doctor still catches is the wiring
+# accident itself: wiring recorded as systemd but no daily unit
+# installed in any systemd unit directory (a copy in the placed
+# folder is not wiring), or an installed copy masked by a /dev/null
+# link. Placed unit copies are only checked for an unreplaced
+# template placeholder. MUSE_DOCTOR_SYSTEMD_DIRS (colon-separated)
+# overrides the search dirs, for tests/fixtures.
 _env_dirs = os.environ.get("MUSE_DOCTOR_SYSTEMD_DIRS")
 if _env_dirs:
-    systemd_scopes = [("unknown",
-                       [pathlib.Path(d) for d in _env_dirs.split(":") if d])]
+    systemd_dirs = [pathlib.Path(d) for d in _env_dirs.split(":") if d]
 else:
-    systemd_scopes = [
-        ("user", [pathlib.Path.home() / ".config/systemd/user",
-                  pathlib.Path("/etc/systemd/user"),
-                  pathlib.Path("/run/systemd/user"),
-                  pathlib.Path("/usr/lib/systemd/user"),
-                  pathlib.Path("/lib/systemd/user")]),
-        ("system", [pathlib.Path("/etc/systemd/system"),
-                    pathlib.Path("/run/systemd/system"),
-                    pathlib.Path("/usr/lib/systemd/system"),
-                    pathlib.Path("/lib/systemd/system")]),
-    ]
-systemd_dirs = [d for _scope, dirs in systemd_scopes for d in dirs]
-installed_daily, installed_scope, masked_daily = {}, {}, set()
-# Installed daily units only concern the full form; in other forms
-# they are unrelated units on the machine, not this placement.
-for name in (("memory-db-daily.service", "memory-db-daily.timer")
-             if form == "full" else ()) :
-    copies = [(scope, d, d / name)
-              for scope, dirs in systemd_scopes for d in dirs
-              if (d / name).exists() or (d / name).is_symlink()]
-    if not copies:
-        continue
-    if len({scope for scope, _d, _p in copies}) > 1:
-        unverified.append("systemd effective config unverified (未確認): "
-                          f"{name} exists in both user and system scopes")
-        continue
-    scope, cand_dir, candidate = copies[0]  # first copy wins
-    if candidate.is_symlink() and os.readlink(candidate) == "/dev/null":
-        masked_daily.add(name)
-        issues.append(f"systemd daily unit is masked {name}")
-        continue
-    if not candidate.is_file():
-        issues.append(f"systemd daily unit is not a file {name}")
-        continue
-    installed_daily[name] = candidate
-    installed_scope[name] = scope
-    other_dropins = [d for _s, dirs in systemd_scopes for d in dirs
-                     if d != cand_dir and (d / (name + ".d")).is_dir()
-                     and any((d / (name + ".d")).glob("*.conf"))]
-    if len(copies) > 1 or other_dropins:
-        unverified.append("systemd effective config unverified (未確認): "
-                          f"{name} has shadowed copies or drop-ins in "
-                          "another unit directory")
-if form == "full" and wiring == "systemd":
+    _xdg_config = pathlib.Path(os.environ.get(
+        "XDG_CONFIG_HOME", pathlib.Path.home() / ".config"))
+    _xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    systemd_dirs = [_xdg_config / "systemd/user",
+                    pathlib.Path.home() / ".config/systemd/user",
+                    pathlib.Path("/etc/systemd/user")]
+    if _xdg_runtime:
+        systemd_dirs.append(pathlib.Path(_xdg_runtime) / "systemd/user")
+    systemd_dirs += [pathlib.Path("/run/systemd/user"),
+                     pathlib.Path("/usr/lib/systemd/user"),
+                     pathlib.Path("/lib/systemd/user"),
+                     pathlib.Path("/etc/systemd/system"),
+                     pathlib.Path("/run/systemd/system"),
+                     pathlib.Path("/usr/lib/systemd/system"),
+                     pathlib.Path("/lib/systemd/system")]
+installed_daily = {}
+if form == "full":
     for name in ("memory-db-daily.service", "memory-db-daily.timer"):
-        if name not in installed_daily and name not in masked_daily:
-            issues.append("daily systemd unit not installed in a systemd"
-                          f" unit directory {name}")
-if form == "full" and wiring == "既存の定期実行" and installed_daily:
-    # Daily units are installed while the record says an existing
-    # scheduler runs the daily work: if those units are enabled the
-    # daily work runs twice. Enablement of the leftover units is a
-    # manual check, so this is unverified, not a silent pass.
-    unverified.append("daily wiring unverified (未確認): systemd daily "
-                      "units are installed but wiring is recorded as "
-                      "an existing scheduler")
-units, seen_units = [], set()
-for d in unit_dirs:
-    for unit in sorted(d.rglob("*.service")) + sorted(d.rglob("*.timer")):
-        if unit.is_file() and unit.resolve() not in seen_units:
-            seen_units.add(unit.resolve()); units.append(unit)
-if wiring == "systemd":
-    for unit in installed_daily.values():
-        if unit.resolve() not in seen_units:
-            seen_units.add(unit.resolve()); units.append(unit)
-def effective_sections(unit):
-    texts = [unit.read_text(errors="replace")]
-    drop_dir = unit.with_name(unit.name + ".d")
-    if drop_dir.is_dir():
-        texts += [d.read_text(errors="replace")
-                  for d in sorted(drop_dir.glob("*.conf"))]
-    merged = {}
-    for text in texts:
-        sections = parse_unit(text)
-        if sections is None:
-            return None, "\n".join(texts)
-        for section, items in sections.items():
-            merged.setdefault(section, [])
-            for key, value in items:
-                if value == "" and key in ("ExecStart", "Environment",
-                                            "OnCalendar", "WantedBy",
-                                            "ExecStartPre", "ExecStartPost"):
-                    merged[section] = [(k, v) for k, v in merged[section]
-                                       if k != key]
-                else:
-                    merged[section].append((key, value))
-    return merged, "\n".join(texts)
-
-def is_daily_calendar(cal):
-    # Effectively daily: fires at least once every day. "daily", a
-    # bare time, or *-*-* with a time (optionally all weekdays).
-    # weekly/monthly/yearly, a single weekday, or a fixed day of the
-    # month are not daily wiring, however valid the calendar is.
-    cal = cal.strip()
-    if cal == "daily":
-        return True
-    parts = cal.split()
-    if parts and re.fullmatch(r"[A-Za-z]{3}(\.\.[A-Za-z]{3})?"
-                              r"(,[A-Za-z]{3}(\.\.[A-Za-z]{3})?)*", parts[0]):
-        days = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
-        covered = set()
-        for item in parts[0].split(","):
-            if ".." in item:
-                a, b = item.split("..")
-                order = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-                if a in order and b in order:
-                    covered |= set(order[order.index(a):order.index(b) + 1])
-            else:
-                covered.add(item)
-        if covered != days:
-            return False
-        parts = parts[1:]
-    if parts and re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", parts[0]):
-        return True  # bare time fires every day
-    return bool(parts) and parts[0] == "*-*-*"
-
-for unit in units:
-    text = unit.read_text(errors="replace")
-    try:
-        shown = unit.relative_to(root)
-    except ValueError:
-        shown = unit
-    if "/path/to/" in text:
-        issues.append(f"systemd placeholder not replaced {shown}")
-    sections, text = effective_sections(unit)
-    if sections is None:
-        issues.append(f"systemd unit unparseable {unit.name}")
-        continue
-    if "Unit" not in sections:
-        issues.append(f"systemd unit without [Unit] {unit.name}")
-    if unit.suffix == ".service":
-        if "Service" not in sections:
-            issues.append(f"systemd service without [Service] {unit.name}")
-        starts = [v for v in unit_values(sections, "Service", "ExecStart") if v]
-        if not starts:
-            issues.append(f"systemd service without ExecStart {unit.name}")
-        types = unit_values(sections, "Service", "Type")[-1:]  # last wins
-        if len(starts) > 1 and types != ["oneshot"]:
-            issues.append(f"systemd multiple ExecStart needs Type=oneshot {unit.name}")
-        env = {}
-        for line in unit_values(sections, "Service", "Environment"):
-            for token in shlex.split(line):
-                if "=" in token:
-                    k, v = token.split("=", 1); env[k] = v
-        for line in starts:
+        copies = [d / name for d in systemd_dirs
+                  if (d / name).exists() or (d / name).is_symlink()]
+        def _masked(c):
+            return c.is_symlink() and os.readlink(c).endswith("dev/null")
+        usable = [c for c in copies if not _masked(c)]
+        if copies and _masked(copies[0]):
+            issues.append(f"systemd daily unit is masked {name}")
+        elif usable:
+            installed_daily[name] = usable[0]
+    if wiring == "systemd":
+        for name in ("memory-db-daily.service", "memory-db-daily.timer"):
+            if name not in installed_daily and not any(
+                    "masked" in i and name in i for i in issues):
+                issues.append("daily systemd unit not installed in a systemd"
+                              f" unit directory {name}")
+        unverified.append(
+            "systemd effective config unverified (未確認): effective "
+            "configuration, enablement and timer liveness are a manual "
+            "check (systemctl cat / is-enabled / list-timers)")
+    elif wiring == "既存の定期実行" and installed_daily:
+        # Daily units are installed while the record says an existing
+        # scheduler runs the daily work: if those units are enabled
+        # the daily work runs twice. That is a manual check, so this
+        # is unverified, not a silent pass.
+        unverified.append("daily wiring unverified (未確認): systemd daily "
+                          "units are installed but wiring is recorded as "
+                          "an existing scheduler")
+for unit_root in [root] + ([memory_dir] if memory_dir is not None
+                           and memory_dir.is_dir() else []):
+    for unit in sorted(unit_root.rglob("*.service")) + \
+            sorted(unit_root.rglob("*.timer")):
+        if unit.is_file() and ".git" not in unit.parts \
+                and "/path/to/" in unit.read_text(errors="replace"):
             try:
-                raw = shlex.split(line)
+                shown = unit.relative_to(root)
             except ValueError:
-                issues.append(f"systemd ExecStart unparseable {unit.name}")
-                continue
-            tokens = []
-            for t in raw:
-                t = t.lstrip("-@+!:")
-                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t):
-                    t = t.split("=", 1)[1]  # env assignment value
-                tokens.append(t)
-            if tokens and not tokens[0].startswith("/"):
-                issues.append(f"systemd ExecStart not absolute {unit.name} {tokens[0]}")
-            elif tokens and pathlib.Path(tokens[0]).exists() \
-                    and not os.access(tokens[0], os.X_OK):
-                issues.append(f"systemd ExecStart not executable {unit.name} {tokens[0]}")
-            for target in tokens:
-                if "%" in target or "$" in target:
-                    issues.append(f"systemd ExecStart unresolved {unit.name} {target}")
-                elif target.startswith("/") and not pathlib.Path(target).exists():
-                    issues.append(f"systemd ExecStart target missing {unit.name} {target}")
-            if "memory-db-daily" in unit.name:
-                if types != ["oneshot"]:
-                    issues.append(f"systemd daily service is not Type=oneshot {unit.name}")
-                daily_targets = [t for t in tokens if t.endswith("daily.py")]
-                if not daily_targets:
-                    issues.append(f"systemd daily service does not run daily.py {unit.name}")
-                elif memory_dir is not None and \
-                        pathlib.Path(daily_targets[0]).resolve() != (memory_dir / "daily.py").resolve():
-                    issues.append(f"systemd daily service runs a different daily.py {unit.name}")
-                if memory_dir is not None:
-                    env_db = env.get("MEMORY_DB")
-                    recorded_db = (memory_dir / "memory.db").resolve()
-                    if env_db and pathlib.Path(env_db).resolve() != recorded_db:
-                        issues.append(f"systemd MEMORY_DB differs from recorded database {unit.name}")
-                if index_file is not None:
-                    recorded = index_file if index_file.is_absolute() else root / index_file
-                    default_index = (memory_dir / "MEMORY_index.md") if memory_dir else None
-                    env_index = env.get("MEMORY_INDEX")
-                    if env_index:
-                        if pathlib.Path(env_index).resolve() != recorded.resolve():
-                            issues.append(f"systemd MEMORY_INDEX differs from recorded index {unit.name}")
-                    elif default_index is None or recorded.resolve() != default_index.resolve():
-                        issues.append(f"systemd daily service does not set MEMORY_INDEX to recorded index {unit.name}")
-        for wd in unit_values(sections, "Service", "WorkingDirectory"):
-            if not wd.startswith("/") or not pathlib.Path(wd).is_dir():
-                issues.append(f"systemd WorkingDirectory missing {unit.name} {wd}")
-    else:
-        if "Timer" not in sections:
-            issues.append(f"systemd timer without [Timer] {unit.name}")
-        calendars = [v for v in unit_values(sections, "Timer", "OnCalendar") if v]
-        if not calendars:
-            issues.append(f"systemd timer without OnCalendar {unit.name}")
-        for cal in calendars:
-            for hh, mm, ss in re.findall(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", cal):
-                if int(hh) > 23 or int(mm) > 59 or (ss and int(ss) > 59):
-                    issues.append(f"systemd timer OnCalendar out of range {unit.name} {cal}")
-            if cal not in ("daily", "weekly", "monthly", "yearly", "hourly",
-                           "minutely", "quarterly", "semiannually", "annually") \
-                    and not re.fullmatch(r"([A-Za-z]{3}(\.\.[A-Za-z]{3})?\s+)?"
-                                r"[0-9*][0-9*,:./-]*"
-                                r"(\s+[0-9*][0-9*,:./-]*)?"
-                                r"(\s+[A-Za-z_]+/[A-Za-z_]+)?", cal):
-                issues.append(f"systemd timer OnCalendar unparseable {unit.name} {cal}")
-        if "timers.target" not in unit_values(sections, "Install", "WantedBy"):
-            issues.append(f"systemd timer not wanted by timers.target {unit.name}")
-        unit_refs = unit_values(sections, "Timer", "Unit")[-1:]  # last wins
-        if unit_refs and not unit_refs[0].endswith(".service"):
-            issues.append(f"systemd timer Unit is not a service {unit.name}")
-        if unit.name == "memory-db-daily.timer":
-            if calendars and not any(is_daily_calendar(c) for c in calendars):
-                issues.append("systemd daily timer is not effectively daily "
-                              f"{unit.name} {calendars}")
-            if unit_refs and unit_refs[0] != "memory-db-daily.service":
-                issues.append("systemd daily timer does not target the daily "
-                              f"service {unit.name} {unit_refs[0]}")
-        service = unit.parent / (unit_refs[0] if unit_refs else unit.stem + ".service")
-        if not service.exists():
-            issues.append(f"systemd timer without service {unit.name}")
-
-# systemd enablement and daily-timer liveness: judged only when the
-# unit sits in a systemd unit directory and systemd actually answers.
-# A unit file placed elsewhere (a template copy) or an environment
-# where systemd does not respond is reported as unverified (未確認),
-# never as passed.
-for unit in units:
-    scope = installed_scope.get(unit.name) \
-        if installed_daily.get(unit.name) == unit else None
-    if scope is None:
-        for cand_scope, dirs in systemd_scopes:
-            if unit.parent.resolve() in [d.resolve() for d in dirs
-                                         if d.exists()]:
-                scope = cand_scope
-                break
-    if scope not in ("user", "system"):
-        # Placed copy, or a fixture directory whose manager scope is
-        # unknown: enablement cannot be judged here.
-        unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
-        continue
-    base = ["systemctl"] + (["--user"] if scope == "user" else [])
-    try:
-        enabled = subprocess.run(base + ["is-enabled", unit.name],
-                                 capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
-        continue
-    state = enabled.stdout.strip()
-    if state in ("disabled", "masked", "masked-runtime"):
-        issues.append(f"systemd unit not enabled {unit.name} {state}")
-    elif state not in ("enabled", "enabled-runtime", "static",
-                       "indirect", "generated", "transient", "alias"):
-        unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
-        continue
-    if unit.suffix == ".timer":
-        try:
-            shown = subprocess.run(
-                base + ["show", unit.name, "-p", "ActiveState",
-                        "-p", "LastTriggerUSec"],
-                capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            unverified.append(f"systemd timer liveness unverified (未確認): {unit.name}")
-            continue
-        props = dict(line.split("=", 1) for line in shown.stdout.splitlines()
-                     if "=" in line)
-        if shown.returncode != 0 or "ActiveState" not in props:
-            unverified.append(f"systemd timer liveness unverified (未確認): {unit.name}")
-            continue
-        if props.get("ActiveState") in ("inactive", "failed"):
-            issues.append(f"systemd timer not active {unit.name}"
-                          f" {props['ActiveState']}")
-        elif props.get("ActiveState") != "active":
-            unverified.append(f"systemd timer liveness unverified (未確認): "
-                              f"{unit.name} {props.get('ActiveState')}")
-        last = props.get("LastTriggerUSec", "").strip()
-        if not last or last in ("0", "n/a"):
-            unverified.append(f"systemd timer last trigger unverified (未確認):"
-                         f" {unit.name}")
-        else:
-            try:
-                when = datetime.datetime.strptime(
-                    last.rsplit(" ", 1)[0], "%a %Y-%m-%d %H:%M:%S")
-                if datetime.datetime.now() - when > datetime.timedelta(days=2):
-                    issues.append(f"daily timer has not triggered recently"
-                                  f" {unit.name} {last}")
-            except ValueError:
-                unverified.append(f"systemd timer last trigger unverified (未確認):"
-                             f" {unit.name}")
+                shown = unit
+            issues.append(f"systemd placeholder not replaced {shown}")
 
 # Personal records must not be tracked, or left unignored, in any git
 # repository covering or nested inside the placed folder, the memory
@@ -990,6 +728,9 @@ for start_dir in [root, memory_dir,
         for git_marker in d.rglob(".git"):
             if ".git" not in git_marker.parent.parts:
                 _add_git_root(git_marker.parent)
+if not git_roots:
+    unverified.append("personal record exclusion unverified (未確認): "
+                      "no git repository covers the placed folder")
 for git_root in git_roots:
     try:
         _tracked = subprocess.run(["git", "-C", str(git_root),
@@ -1011,7 +752,12 @@ for git_root in git_roots:
                           f"git check failed {git_root}")
         tracked, untracked = [], []
     def is_personal(name):
-        if name.startswith("templates/"):
+        try:
+            rel_root = (git_root / name).resolve().relative_to(
+                root.resolve()).as_posix()
+        except (ValueError, OSError):
+            rel_root = name
+        if rel_root.startswith("templates/"):
             return False
         if personal.search(name):
             return True
@@ -1054,6 +800,9 @@ def _load_secret_patterns():
         tree = ast.parse(original.read_text(errors="replace"))
         texts = None
         for node in tree.body:
+            if isinstance(node, ast.AugAssign) and getattr(
+                    node.target, "id", "") == "_SECRET_PATTERN_TEXTS":
+                raise ValueError("pattern tuple is augmented later")
             if isinstance(node, ast.Assign) and any(
                     getattr(t, "id", "") == "_SECRET_PATTERN_TEXTS"
                     for t in node.targets):
@@ -1089,7 +838,45 @@ def scan_file(f):
         return
     if f.resolve() in identity_ok_paths:
         return  # identity-checked originals carry the pattern list
-    if f.suffix.lower() not in (".md", ".tsv", ".txt", ".json",
+    scanned.add(f.resolve())
+    if f.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        # The database and its copies (daily/pre-import backups) carry the same
+        # text as the main database: scan their known tables instead
+        # of treating them as unscannable or, worse, as clean.
+        try:
+            c = sqlite3.connect(f"file:{f}?mode=ro", uri=True)
+            try:
+                tables = {r[0] for r in c.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                found = False
+                for table, cols in (("memories", "section,summary,body,source"),
+                                    ("history", "section,summary,body"),
+                                    ("search_misses", "q")):
+                    if table not in tables:
+                        continue
+                    found = True
+                    for row in c.execute(f"SELECT {cols} FROM {table}"):
+                        if any(looks_secret(v) for v in row
+                               if isinstance(v, str)):
+                            issues.append(
+                                f"secret-like text in database copy {f.name}")
+                            break
+                if not found:
+                    unverified.append("secret scan unverified (未確認): "
+                                      f"unscannable record {f.name}")
+            finally:
+                c.close()
+        except sqlite3.Error:
+            unverified.append("secret scan unverified (未確認): "
+                              f"unscannable record {f.name}")
+        return
+    if f.suffix.lower() in (".zip", ".tar", ".gz", ".xz", ".bz2",
+                             ".7z", ".png", ".jpg", ".jpeg", ".gif",
+                             ".webp", ".pdf"):
+        unverified.append("secret scan unverified (未確認): "
+                          f"unscannable record {f.name}")
+        return
+    if f.suffix.lower() not in (".md", ".tsv", ".txt", ".json", ".bak",
                                  ".jsonl", ".py", ".sh", ".csv", ".rst",
                                  ".org", ".adoc", ".ini", ".cfg",
                                  ".properties", ".xml", ".html", ".htm",
@@ -1098,7 +885,6 @@ def scan_file(f):
                                  ".pem", ".key", "") \
             and not f.name.startswith(".env"):
         return
-    scanned.add(f.resolve())
     if f.stat().st_size > 2_000_000:
         unverified.append("secret scan unverified (未確認): "
                           f"record too large to scan {f.name}")
@@ -1108,7 +894,12 @@ def scan_file(f):
     except ValueError:
         shown = f
     try:
-        lines = f.read_text(errors="replace").splitlines()
+        raw = f.read_bytes()
+        if b"\x00" in raw[:8192]:
+            unverified.append("secret scan unverified (未確認): "
+                              f"binary record {shown}")
+            return
+        lines = raw.decode(errors="replace").splitlines()
     except OSError:
         unverified.append("secret scan unverified (未確認): "
                           f"record unreadable {shown}")
@@ -1118,6 +909,10 @@ def scan_file(f):
             issues.append(f"secret-like text in record {shown}:{n}")
 for scan_root in scan_roots:
     for f in sorted(scan_root.rglob("*")):
+        if f.is_symlink() and f.is_dir() and ".git" not in f.parts:
+            unverified.append("secret scan unverified (未確認): "
+                              f"symlinked directory not scanned {f.name}")
+            continue
         scan_file(f)
 for f in scan_files:
     scan_file(f)
@@ -1150,7 +945,7 @@ for test_tsv in test_tsvs:
         mem_cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
         for col in ("section", "summary", "body", "created", "updated",
                     "deadline", "status", "source", "uses", "last_used",
-                    "valid_from", "valid_to", "recorded_at"):
+                    "valid_from", "valid_to", "recorded_at", "resident"):
             if col not in mem_cols:
                 issues.append(f"memories column missing {col}")
         # Schema shape and value validity: a table with the right column
@@ -1164,7 +959,7 @@ for test_tsv in test_tsvs:
                          "deadline": "TEXT", "status": "TEXT", "source": "TEXT",
                          "uses": "INTEGER", "last_used": "TEXT",
                          "valid_from": "TEXT", "valid_to": "TEXT",
-                         "recorded_at": "TEXT"},
+                         "recorded_at": "TEXT", "resident": "INTEGER"},
             "history": {"memory_id": "INTEGER", "section": "TEXT",
                         "summary": "TEXT", "body": "TEXT", "changed": "TEXT",
                         "valid_from": "TEXT", "valid_to": "TEXT",
@@ -1301,6 +1096,14 @@ for test_tsv in test_tsvs:
                 "SELECT id,status FROM memories WHERE status IS NULL"
                 " OR status NOT IN ('active','waiting','done')"):
             issues.append(f"unknown memory status {mid} {status}")
+        if "resident" in mem_cols:
+            for mid, resident, status, deadline in c.execute(
+                    "SELECT id,resident,status,deadline FROM memories"):
+                if resident not in (0, 1):
+                    issues.append(f"memory resident invalid {mid} {resident}")
+                elif resident == 0 and (status == "waiting" or deadline):
+                    issues.append(
+                        f"waiting/deadline memory lowered {mid}")
         sql = c.execute("SELECT sql FROM sqlite_master WHERE name='mem_fts'").fetchone()
         if sql and sql[0]:
             if "trigram" not in sql[0]:
@@ -1364,11 +1167,17 @@ if form == "full" and index_file is not None and index_file.is_file() \
     try:
         c = sqlite3.connect(f"file:{memory_dir / 'memory.db'}?mode=ro", uri=True)
         now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
+        has_resident = "resident" in {r[1] for r in c.execute(
+            "PRAGMA table_info(memories)")}
+        tier = (" AND (resident IS NULL OR resident=1"
+                " OR status='waiting' OR deadline IS NOT NULL)"
+                if has_resident else "")
         rows = c.execute(
             "SELECT id,section,summary FROM memories"
             " WHERE status IN ('active','waiting')"
             " AND (valid_to IS NULL OR valid_to > ?)"
             " AND (valid_from IS NULL OR valid_from <= ?)"
+            + tier +
             " ORDER BY section,id", (now, now)).fetchall()
         c.close()
         expected_lines, cur = [], ""
@@ -1376,7 +1185,12 @@ if form == "full" and index_file is not None and index_file.is_file() \
             if section != cur:
                 cur = section; expected_lines.append(f"## {section}")
             expected_lines.append(f"- [{mid}] {_one_line(summary)}")
-        actual = [l for l in index_file.read_text(errors="replace").splitlines()
+        index_lines = index_file.read_text(
+            errors="replace").splitlines()
+        if not index_lines or index_lines[0] != f"# {index_file.name}":
+            issues.append("memory index heading differs from recorded "
+                          f"index name {index_file.name}")
+        actual = [l for l in index_lines
                   if l.startswith("- [") or l.startswith("## ")]
         listed = [int(x) for x in re.findall(r"^- \[(\d+)\]", "\n".join(actual), re.M)]
         if len(listed) != len(set(listed)):

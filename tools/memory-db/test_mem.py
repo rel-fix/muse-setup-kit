@@ -556,6 +556,90 @@ for shape in ("sk-proj-" + "A" * 24, "パスワード：hunter2secret",
         break
 checks.append(("expanded secret shapes refused", shape_ok))
 
+# Resident index tier: lowered rows leave the index but stay
+# searchable; waiting / deadline rows cannot be lowered; becoming
+# waiting raises the tier back; export/import preserves the tier.
+low = mem.add("事実", "下げる記憶の要約", "下げる記憶の本文です",
+              resident=0)
+checks.append(("lowered memory leaves index, stays searchable",
+               low not in [r[0] for r in mem.index()]
+               and low in [r[0] for r in mem.search("下げる記憶の要約")]
+               and mem.show(low)[9] == 0))
+mem.set_resident(low, 1)
+raised_ok = low in [r[0] for r in mem.index()]
+mem.set_resident(low, 0)
+checks.append(("resident tier can be raised and lowered again",
+               raised_ok and low not in [r[0] for r in mem.index()]))
+wait_low = mem.add("進行中", "待ちの要約", "待ちの本文です",
+                   status="waiting")
+dead_low = mem.add("進行中", "期限の要約", "期限の本文です",
+                   deadline="2999-01-01")
+def _refused(fn):
+    try:
+        fn(); return False
+    except ValueError:
+        return True
+checks.append(("waiting and deadline cannot be lowered",
+               _refused(lambda: mem.set_resident(wait_low, 0))
+               and _refused(lambda: mem.set_resident(dead_low, 0))
+               and _refused(lambda: mem.add(
+                   "進行中", "x", "y", status="waiting", resident=0))
+               and _refused(lambda: mem.add(
+                   "進行中", "x", "y", deadline="2999-01-01", resident=0))
+               and _refused(lambda: mem.set_resident(low, 2))))
+mem.set_status(low, "waiting")
+checks.append(("becoming waiting raises the tier back",
+               mem.show(low)[9] == 1
+               and low in [r[0] for r in mem.index()]))
+mem.set_status(low, "active"); mem.set_resident(low, 0)
+_low_rows = [r for r in mem.export_rows() if r.get("id") == low]
+_map = dict(mem.import_rows(_low_rows))
+checks.append(("export/import preserves resident tier",
+               _low_rows[0]["resident"] == 0
+               and mem.show(_map[low])[9] == 0
+               and _map[low] not in [r[0] for r in mem.index()]))
+checks.append(("import rejects lowered waiting / bad tier",
+               _refused(lambda: mem.import_rows([{
+                   "section": "進行中", "summary": "x", "body": "y",
+                   "status": "waiting", "resident": 0}]))
+               and _refused(lambda: mem.import_rows([{
+                   "section": "事実", "summary": "x", "body": "y",
+                   "resident": 2}]))))
+# A database from before the tier (no resident column) migrates in
+# place: existing rows default to shown, nothing is lost.
+legacy5 = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+lc = sqlite3.connect(legacy5)
+lc.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY, section TEXT,"
+           " summary TEXT, body TEXT, created TEXT, updated TEXT,"
+           " deadline TEXT, status TEXT, source TEXT, uses INTEGER,"
+           " last_used TEXT, valid_from TEXT, valid_to TEXT,"
+           " recorded_at TEXT)")
+lc.execute("INSERT INTO memories(id,section,summary,body,status,uses)"
+           " VALUES(1,'s','旧い要約','旧い本文です','active',0)")
+lc.commit(); lc.close()
+mem.DB = legacy5
+mem.migrate()
+checks.append(("pre-tier database migrates, rows stay shown",
+               [r[0] for r in mem.index()] == [1]
+               and mem.show(1)[9] == 1
+               and 1 in [r[0] for r in mem.search("旧い要約")]))
+
+
+# Pre-import backup is owner-only, and a WAL sidecar without a main
+# database file stops the import instead of being ignored.
+import os, stat
+_bp = []
+mem.import_rows([{"section": "事実", "summary": "控え確認", "body": "本文です"}],
+                _backup_path=_bp)
+checks.append(("pre-import backup is owner-only",
+               bool(_bp and _bp[0])
+               and stat.S_IMODE(os.stat(_bp[0]).st_mode) == 0o600))
+_side = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+pathlib.Path(str(_side) + "-wal").write_bytes(b"x")
+mem.DB = _side
+checks.append(("sidecar without main database stops import",
+               _refused(lambda: mem.import_rows(
+                   [{"section": "事実", "summary": "x", "body": "y"}]))))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
