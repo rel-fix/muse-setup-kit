@@ -177,8 +177,11 @@ for test_tsv in test_tsvs:
         c.execute("SELECT count(*) FROM memories").fetchone()  # probe even with no test rows
         if not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mem_fts'").fetchone():
             issues.append("mem_fts table missing")
-        elif {r[0] for r in c.execute("SELECT rowid FROM mem_fts")} != {r[0] for r in c.execute("SELECT id FROM memories")}:
-            issues.append("mem_fts ids differ from memories")
+        elif {(r[0], r[1], r[2]) for r in c.execute("SELECT rowid, summary, body FROM mem_fts")} != {(r[0], r[1], r[2]) for r in c.execute("SELECT id, summary, body FROM memories")}:
+            issues.append("mem_fts contents differ from memories")
+        sql = c.execute("SELECT sql FROM sqlite_master WHERE name='mem_fts'").fetchone()
+        if sql and sql[0] and "trigram" not in sql[0]:
+            issues.append("mem_fts tokenizer is not trigram")
         for cols in rows:
             if not cols[1].strip().isdigit():
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")
