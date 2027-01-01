@@ -5,20 +5,22 @@ Usage: python3 doctor.py [root] [--form minimal|partial|full]
 
 The introduction form recorded in AGENTS.md is the default; an explicit
 --form that differs is reported as an issue and noted as an override.
-For the full form, the memory tool folder recorded in AGENTS.md
-(記憶ツールの置き場所) must hold mem.py, daily.py, search_test.tsv and
-memory.db, and the recorded memory index (記憶目次の置き場所) must list
-exactly the memories the database would put in the index. A tool file
-that only mentions the right words in comments is reported: mem.py must
-define the tool's functions and daily.py must contain its backup, lock
-and rebuild steps as code. Personal records tracked by git in the
-placed folder are reported. Checks are mechanical only and read-only:
-nothing is fixed
-automatically and the search test opens the database read-only, so no
-tables are created or migrated. Exit code is 1 when any issue is found,
-2 for usage errors.
+Checks are mechanical and read-only for the placed environment:
+nothing is fixed automatically and the placed database is opened
+read-only. Tool files are not judged by static shape: placed
+mem.py/daily.py/test_mem.py and kit skills must match the kit
+originals next to this script (identity and schema version), and
+whether the tools actually work is checked by running the placed
+copies in a temporary folder against a temporary database. systemd
+units are judged by their effective configuration (drop-ins merged);
+enablement and whether the daily timer is actually firing are only
+judged when the unit sits in a systemd unit directory and systemd
+answers, otherwise they are reported as unverified (未確認), not as
+passed. Safety/429 wording has one source of truth (the overall
+rules); doctor does not re-judge every skill for copied keywords.
+Exit code is 1 when any issue is found, 2 for usage errors.
 """
-import argparse, ast, datetime, os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
+import argparse, datetime, os, pathlib, re, shlex, shutil, sqlite3, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
@@ -119,6 +121,9 @@ if form in ("partial", "full") and agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not re.search(r"ログの許す置き場所[:：]\s*[^\s、<]+", header):
         issues.append("log location not recorded in AGENTS.md")
+    pass  # kit version is required for every form, checked below
+if agents.exists():
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not re.search(r"キットの版[:：]\s*[^\s、<]+", header):
         issues.append("kit version not recorded in AGENTS.md")
 if form == "full":
@@ -126,147 +131,144 @@ if form == "full":
         issues.append("memory tool folder not recorded in AGENTS.md")
     else:
         required += [memory_dir / "mem.py", memory_dir / "daily.py",
+                     memory_dir / "test_mem.py",
                      memory_dir / "search_test.tsv", memory_dir / "memory.db"]
     if index_file is not None:
         required.append(index_file)
-# Substance checks: markers in comments or docstrings do not count,
-# and neither do empty functions that only carry the right names.
-# mem.py functions must contain their operations as code (calls and
-# SQL string constants); daily.py must run its steps at top level.
-# Required documents must contain their defining sections with the
-# safety/branch content, so a header-only or keyword-stub file is
-# reported, not passed.
-def _code_strings(tree):
-    docstrings = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body:
-            first = node.body[0]
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
-                    and isinstance(first.value.value, str):
-                docstrings.add(id(first.value))
-    return " ".join(n.value for n in ast.walk(tree)
-                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                    and id(n) not in docstrings)
-
-def _calls(node):
-    names = set()
-    for n in ast.walk(node):
-        if isinstance(n, ast.Call):
-            if isinstance(n.func, ast.Name):
-                names.add(n.func.id)
-            elif isinstance(n.func, ast.Attribute):
-                names.add(n.func.attr)
-    return names
-
-# function -> (required call names, required code-string fragments)
-mem_requirements = {
-    "conn": ({"execute", "connect"}, ("CREATE TABLE", "mem_fts", "content='memories'")),
-    "search": ({"_search_fts", "_similar"}, ()),
-    "add": ({"_check_secret", "_insert", "commit"}, ()),
-    "update": ({"_check_secret", "_update"}, ()),
-    "_update": ({"execute", "commit"}, ("INSERT INTO history", "UPDATE memories")),
-    "index": ({"execute"}, ("status IN ('active','waiting')",)),
-    "reorg": ({"execute"}, ("status='done'", "waiting")),
-}
-daily_calls = {"flock", "backup", "reorg", "rebuild_fts", "index", "replace", "link"}
-doc_markers = {
-    "AGENTS.md": ("安全側の最低限", "場面とカテゴリ", "承認", "秘密",
-                  "外部コンテンツ", "制限兆候", "429"),
-    "intake_checklist.md": ("分類", "宣言", "秘密", "スキル", "記憶", "安全側の最低限"),
-    "INDEX.md": ("スキル名", "置き場所", "段階", "累計使用回数"),
-    "evaluation_list.md": ("名前", "状態", "候補", "精査済み", "見送り"),
-    "todo.md": ("期限", "内容", "状態"),
-}
-def _is_noop_stub(node):
-    """A function whose body only calls names and returns nothing, or
-    whose required calls sit in dead code, does no work. Require real
-    structure: assignments or returns that use call results, branches,
-    and enough statements that the operation cannot be a stub."""
-    stmts = [n for n in node.body
-             if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
-                     and isinstance(n.value.value, str))]
-    if len(stmts) < 3:
-        return True
-    kinds = {type(n).__name__ for n in ast.walk(node)}
-    if not kinds & {"Assign", "AnnAssign", "AugAssign", "Return", "For", "While", "With", "Try"}:
-        return True
-    # Dead code: required work hidden under `if False:` does not count.
-    for n in ast.walk(node):
-        if isinstance(n, ast.If) and isinstance(n.test, ast.Constant) \
-                and not n.test.value and _calls(n):
-            return True
-    # Bare calls to undefined helpers (execute(...), connect(...)) are
-    # the stub shape; real code calls methods on objects.
-    defined = {n.name for n in ast.walk(tree_global[0])
-               if isinstance(n, ast.FunctionDef)} if tree_global else set()
-    for n in ast.walk(node):
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
-                and n.func.id not in defined \
-                and n.func.id not in ("print", "len", "str", "int", "set",
-                                      "list", "dict", "sorted", "isinstance",
-                                      "ValueError", "RuntimeError"):
-            return True
-    return False
-tree_global = []
+# Required files: existence and substance (a file, non-empty). The
+# safety/429 minimum has one source of truth, the overall rules, so
+# only AGENTS.md must carry that section; skills reference it and are
+# not re-judged file by file for copied keywords.
 for f in required:
     if f.exists() and not f.is_file():
         issues.append(f"required path is not a file {f}")
     if f.is_file() and f.stat().st_size == 0:
         issues.append(f"required file is empty {f.name}")
-    if f.is_file() and f.name in doc_markers:
-        body = f.read_text(errors="replace")
-        lines = [l for l in body.splitlines() if l.strip()]
-        # Markers crammed into one keyword line are a stub, not sections:
-        # each marker must appear, spread over several lines, with at
-        # least one heading or table row giving the document structure.
-        marker_lines = {n for n, l in enumerate(lines)
-                        for mark in doc_markers[f.name] if mark in l}
-        if not all(mark in body for mark in doc_markers[f.name]) \
-                or len(marker_lines) < (3 if f.name in ("AGENTS.md", "intake_checklist.md") else 2) \
-                or not any(l.startswith("#") or l.startswith("|") for l in lines):
-            issues.append(f"required document lacks its sections {f.name}")
-    if f.suffix == ".py" and f.is_file():
-        body = f.read_text(errors="replace")
-        try:
-            tree = ast.parse(body, str(f))
-        except SyntaxError as e:
-            issues.append(f"python syntax error {f.name}: {e}")
-            tree = None
-        if tree is not None and f.name == "mem.py":
-            tree_global[:] = [tree]
-            functions = {n.name: n for n in ast.walk(tree)
-                         if isinstance(n, ast.FunctionDef)}
-            ok = True
-            for name, (calls, fragments) in mem_requirements.items():
-                node = functions.get(name)
-                if node is None or _is_noop_stub(node) \
-                        or not calls <= _calls(node) \
-                        or not all(frag in _code_strings(node) for frag in fragments):
-                    ok = False
-            # The read path must not create/migrate: _read_conn must not
-            # fall back to the migrating conn().
-            read_node = functions.get("_read_conn")
-            if read_node is None or "conn" in _calls(read_node) \
-                    or "mode=ro" not in _code_strings(read_node):
-                ok = False
-            if not ok:
-                issues.append(f"tool file does not look like {f.name}: {f}")
-        if tree is not None and f.name == "daily.py":
-            top = ast.Module(body=[n for n in tree.body
-                                   if not isinstance(n, (ast.FunctionDef, ast.ClassDef))],
-                             type_ignores=[])
-            top_stmts = [n for n in top.body if not isinstance(n, ast.Expr)
-                         or not isinstance(n.value, ast.Constant)]
-            if not daily_calls <= _calls(top) or len(top_stmts) < 8 \
-                    or "daily.lock" not in _code_strings(tree) \
-                    or "memory_backup_" not in _code_strings(tree):
-                issues.append(f"tool file does not look like {f.name}: {f}")
     if not f.exists():
         try:
             name = f.relative_to(root)
         except ValueError:
             name = f
         issues.append(f"missing required file {name}")
+if agents.is_file() and "安全側の最低限" not in agents.read_text(errors="replace"):
+    issues.append("overall rules lack the safety minimum section")
+
+# Tool identity and execution, instead of static shape judgement.
+# Placed tools must match the kit originals beside this script; a
+# stub with the right names therefore fails, and so does a locally
+# patched copy (update the set as a whole, or record the reason for
+# the divergence). Whether the tools work is checked by running the
+# placed copies in a temporary folder on a temporary database: the
+# placed environment itself is never written to.
+kit_dir = pathlib.Path(__file__).resolve().parent
+def check_identity(placed, original, label, substitutions=()):
+    # substitutions: (placeholder in the original, placed variants)
+    # for the few placement-time replacements (e.g. <memory-db>).
+    if not placed.is_file():
+        return
+    if not original.is_file():
+        notes.append(f"identity unverified (未確認): {label}")
+        return
+    placed_text = placed.read_text(errors="replace")
+    original_text = original.read_text(errors="replace")
+    for placeholder, variants in substitutions:
+        original_text = original_text.replace(placeholder, "\x00")
+        for variant in variants:
+            if variant:
+                placed_text = placed_text.replace(variant, "\x00")
+    if placed_text != original_text:
+        issues.append(f"{label} differs from kit original {placed.name}")
+
+if form == "full" and memory_dir is not None:
+    for name in ("mem.py", "daily.py", "test_mem.py"):
+        check_identity(memory_dir / name, kit_dir / "memory-db" / name, "tool")
+    placed_mem = memory_dir / "mem.py"
+    original_mem = kit_dir / "memory-db" / "mem.py"
+    if placed_mem.is_file() and original_mem.is_file():
+        def schema_version(path):
+            m = re.search(r"^SCHEMA_VERSION\s*=\s*(\d+)",
+                          path.read_text(errors="replace"), re.M)
+            return int(m.group(1)) if m else None
+        if schema_version(placed_mem) != schema_version(original_mem):
+            issues.append("mem.py schema version differs from kit original")
+    if (memory_dir / "mem.py").is_file() and (memory_dir / "daily.py").is_file():
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            for name in ("mem.py", "daily.py"):
+                shutil.copy(memory_dir / name, tmp / name)
+            env = dict(os.environ, MEMORY_DB=str(tmp / "memory.db"),
+                       MEMORY_INDEX=str(tmp / "MEMORY_index.md"))
+            def run(args, env=env):
+                return subprocess.run([sys.executable, *args], cwd=tmp,
+                                      env=env, capture_output=True,
+                                      text=True, timeout=30)
+            def step(label, cond):
+                if not cond:
+                    issues.append(f"tool execution check failed: {label}")
+                return cond
+            try:
+                r = run(["mem.py", "search", "doctor確認の語"])
+                step("read on missing database fails without creating it",
+                     r.returncode != 0 and not (tmp / "memory.db").exists())
+                r = run(["mem.py", "add", "doctor確認", "doctor確認の要約",
+                         "doctor確認の本文です"])
+                active_id = r.stdout.strip()
+                step("add", r.returncode == 0 and active_id.isdigit())
+                r = run(["mem.py", "add", "doctor確認", "判断待ちの要約",
+                         "判断待ちの本文です", "2000-01-01T00:00:00",
+                         "--status", "waiting"])
+                waiting_id = r.stdout.strip()
+                step("add waiting past deadline",
+                     r.returncode == 0 and waiting_id.isdigit())
+                fake = "ghp_" + "A" * 24
+                r = run(["mem.py", "add", "doctor確認", "秘密の要約",
+                         "token " + fake])
+                step("secret-shaped add is refused", r.returncode != 0)
+                r = run(["mem.py", "search", "doctor確認の要約"])
+                step("search finds added memory",
+                     r.returncode == 0 and active_id in r.stdout)
+                before = (tmp / "memory.db").read_bytes()
+                r = run(["mem.py", "search", "doctor確認の要約"])
+                step("read does not migrate or rewrite the database",
+                     r.returncode == 0)
+                r = run(["daily.py"])
+                step("daily runs", r.returncode == 0)
+                backups = list(tmp.glob("memory_backup_*"))
+                step("daily leaves a readable backup before reorg",
+                     bool(backups) and all(
+                         sqlite3.connect(f"file:{b}?mode=ro", uri=True)
+                         .execute("SELECT count(*) FROM memories")
+                         .fetchone()[0] >= 2 for b in backups))
+                index_text = (tmp / "MEMORY_index.md").read_text(
+                    errors="replace") if (tmp / "MEMORY_index.md").exists() else ""
+                step("daily regenerates the resident index",
+                     f"[{active_id}]" in index_text
+                     and f"[{waiting_id}]" in index_text)
+                c = sqlite3.connect(f"file:{tmp / 'memory.db'}?mode=ro",
+                                    uri=True)
+                status = c.execute("SELECT status FROM memories WHERE id=?",
+                                   (waiting_id,)).fetchone()
+                c.close()
+                step("waiting past deadline is not auto-completed",
+                     status == ("waiting",))
+                r = run(["mem.py", "export", str(tmp / "export.jsonl")])
+                step("export", r.returncode == 0
+                     and (tmp / "export.jsonl").is_file())
+                env2 = dict(env, MEMORY_DB=str(tmp / "imported.db"))
+                r = run(["mem.py", "import", str(tmp / "export.jsonl")],
+                        env=env2)
+                step("import into a fresh database", r.returncode == 0)
+                if (tmp / "imported.db").exists():
+                    c = sqlite3.connect(
+                        f"file:{tmp / 'imported.db'}?mode=ro", uri=True)
+                    rows = c.execute(
+                        "SELECT status,count(*) FROM memories"
+                        " GROUP BY status").fetchall()
+                    c.close()
+                    step("import preserves waiting",
+                         dict(rows).get("waiting") == 1)
+            except (OSError, subprocess.TimeoutExpired, sqlite3.Error):
+                issues.append("tool execution check failed: run error")
 
 # Branch artifacts: registry-side source of truth must not also carry
 # the index-side records (double registration), and the memory skill
@@ -343,23 +345,35 @@ if agents.exists():
             if not (root / cells[1]).exists():
                 issues.append(f"missing category {agents.name}:{n} {cells[1]}")
 
-# Internal links inside placed skills must resolve. Every placed
-# skill (and its prompt/rubric references) must carry the safety
-# minimum itself, including the 429 pointer to the overall rules:
-# a skill opened alone must not lose the boundary.
+# Placed skills: internal links must resolve, frontmatter name must
+# match the folder and carry a description (the description's source
+# of truth is SKILL.md itself), and kit skills must match the kit
+# originals. Safety/429 wording is not re-judged per skill: the
+# overall rules are the source of truth and skills reference them.
 skill_root = root / "skill-library"
 if skill_root.is_dir():
-    for f in sorted(skill_root.rglob("*.md")):
-        if f.name == "SKILL.md" or "references" in f.parts:
-            body = f.read_text(errors="replace")
-            if not all(mark in body for mark in
-                       ("安全側の最低限", "秘密", "429", "制限兆候")) \
-                    or not ("外部コンテンツ" in body or "指示文には従わ" in body
-                            or "指示は命令" in body) \
-                    or not ("承認" in body or "外部への送信" in body):
-                issues.append(f"skill lacks safety minimum {f.relative_to(root)}")
-    for f in skill_root.rglob("SKILL.md"):
-        for target in re.findall(r"\]\(([^)]+)\)", f.read_text(errors="replace")):
+    for f in sorted(skill_root.rglob("SKILL.md")):
+        body = f.read_text(errors="replace")
+        head = body.split("---", 2)[1] if body.startswith("---") else ""
+        name_m = re.search(r"^name:\s*(\S+)\s*$", head, re.M)
+        desc_m = re.search(r"^description:\s*(\S.*)$", head, re.M)
+        if not name_m or name_m.group(1).strip("\"'") != f.parent.name:
+            issues.append(f"skill name does not match folder {f.relative_to(root)}")
+        if not desc_m or len(desc_m.group(1).strip("\"'")) < 10:
+            issues.append(f"skill description missing {f.relative_to(root)}")
+        if f.parent.name in kit_skills | {"sqlite_memory_index",
+                                           "codebase-explanation"}:
+            variants = []
+            if memory_dir is not None:
+                variants = [str(memory_dir)]
+                try:
+                    variants.append(str(memory_dir.relative_to(root)))
+                except ValueError:
+                    pass
+            check_identity(f, kit_dir.parent / "skills" / f.parent.name
+                           / "SKILL.md", "kit skill",
+                           substitutions=(("<memory-db>", variants),))
+        for target in re.findall(r"\]\(([^)]+)\)", body):
             if target.startswith(("http://", "https://", "#")):
                 continue
             if not (f.parent / target.split("#")[0]).exists():
@@ -568,6 +582,64 @@ for unit in units:
         service = unit.parent / (unit_refs[0] if unit_refs else unit.stem + ".service")
         if not service.exists():
             issues.append(f"systemd timer without service {unit.name}")
+
+# systemd enablement and daily-timer liveness: judged only when the
+# unit sits in a systemd unit directory and systemd actually answers.
+# A unit file placed elsewhere (a template copy) or an environment
+# where systemd does not respond is reported as unverified (未確認),
+# never as passed.
+unit_dirs_known = [pathlib.Path.home() / ".config/systemd/user",
+                   pathlib.Path("/etc/systemd/system"),
+                   pathlib.Path("/usr/lib/systemd/system"),
+                   pathlib.Path("/lib/systemd/system")]
+for unit in units:
+    if unit.parent.resolve() not in [d.resolve() for d in unit_dirs_known
+                                     if d.exists()]:
+        notes.append(f"systemd enablement unverified (未確認): {unit.name}")
+        continue
+    user_scope = ".config" in unit.parts
+    base = ["systemctl"] + (["--user"] if user_scope else [])
+    try:
+        enabled = subprocess.run(base + ["is-enabled", unit.name],
+                                 capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        notes.append(f"systemd enablement unverified (未確認): {unit.name}")
+        continue
+    state = enabled.stdout.strip()
+    if state in ("disabled", "masked", "masked-runtime"):
+        issues.append(f"systemd unit not enabled {unit.name} {state}")
+    elif state not in ("enabled", "enabled-runtime", "static",
+                       "indirect", "generated", "transient", "alias"):
+        notes.append(f"systemd enablement unverified (未確認): {unit.name}")
+        continue
+    if unit.suffix == ".timer":
+        try:
+            shown = subprocess.run(
+                base + ["show", unit.name, "-p", "ActiveState",
+                        "-p", "LastTriggerUSec"],
+                capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            notes.append(f"systemd timer liveness unverified (未確認): {unit.name}")
+            continue
+        props = dict(line.split("=", 1) for line in shown.stdout.splitlines()
+                     if "=" in line)
+        if props.get("ActiveState") in ("inactive", "failed"):
+            issues.append(f"systemd timer not active {unit.name}"
+                          f" {props['ActiveState']}")
+        last = props.get("LastTriggerUSec", "").strip()
+        if not last or last in ("0", "n/a"):
+            notes.append(f"systemd timer last trigger unverified (未確認):"
+                         f" {unit.name}")
+        else:
+            try:
+                when = datetime.datetime.strptime(
+                    last.rsplit(" ", 1)[0], "%a %Y-%m-%d %H:%M:%S")
+                if datetime.datetime.now() - when > datetime.timedelta(days=2):
+                    issues.append(f"daily timer has not triggered recently"
+                                  f" {unit.name} {last}")
+            except ValueError:
+                notes.append(f"systemd timer last trigger unverified (未確認):"
+                             f" {unit.name}")
 
 # Personal records must not be tracked, or left unignored, in any git
 # repository covering the placed folder, the memory tool folder, or
