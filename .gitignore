@@ -34,9 +34,7 @@ __pycache__/
 *.lock
 *.log
 # Secrets never belong in the placed folder's repository.
-.env
-.env.*
-.envrc
+.env*
 .netrc
 .npmrc
 .pypirc

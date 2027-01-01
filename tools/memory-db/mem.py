@@ -75,17 +75,33 @@ HISTORY_COLUMNS = {
 # the memory store (body, summary, source, or a recorded search miss),
 # where history and backups would keep copies. A memory *about* secret
 # handling that only contains a non-secret example can pass allow_secret.
-# The patterns live in secret_patterns.txt beside this script, the one
-# source of truth shared with doctor.py's secret scan: a list copied
-# into code drifted, and parsing a code literal to recover it was a
-# fragile second mechanism. Loading is lazy and fails closed: a missing
-# or invalid pattern file stops the write instead of silently dropping
-# the guard, while pure reads that never check secrets still work.
+# The patterns live in secret_patterns.txt, placed beside the overall
+# rules in every introduction form (kit original:
+# templates/secret_patterns.txt), the one source of truth shared with
+# doctor.py's secret scan: a list copied into code drifted, and parsing
+# a code literal to recover it was a fragile second mechanism. This
+# tool finds that placed copy via $MEMORY_SECRET_PATTERNS, beside this
+# script, or in an ancestor folder (the placed root), and in the kit
+# layout via ../../templates/. Loading is lazy and fails closed: a
+# missing or invalid pattern file stops the write instead of silently
+# dropping the guard, while pure reads that never check secrets work.
 _SECRET_PATTERNS = None
+def _secret_pattern_path():
+    env = os.environ.get("MEMORY_SECRET_PATTERNS")
+    if env:
+        return pathlib.Path(env)
+    here = pathlib.Path(__file__).resolve().parent
+    candidates = [here / "secret_patterns.txt"]
+    candidates += [d / "secret_patterns.txt" for d in here.parents]
+    candidates.append(here.parent.parent / "templates" / "secret_patterns.txt")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
 def _secret_patterns():
     global _SECRET_PATTERNS
     if _SECRET_PATTERNS is None:
-        path = pathlib.Path(__file__).parent / "secret_patterns.txt"
+        path = _secret_pattern_path()
         try:
             lines = [l.strip() for l in path.read_text(
                 encoding="utf-8").splitlines()
@@ -96,8 +112,9 @@ def _secret_patterns():
         except (OSError, ValueError, re.error) as e:
             raise ValueError(
                 f"secret pattern file unavailable or invalid: {path} "
-                "(place secret_patterns.txt beside mem.py from the kit; "
-                "the entrance guard does not run without it)") from e
+                "(place templates/secret_patterns.txt beside the overall "
+                "rules, or set MEMORY_SECRET_PATTERNS; the entrance "
+                "guard does not run without it)") from e
     return _SECRET_PATTERNS
 def _looks_secret(text):
     return any(p.search(text or "") for p in _secret_patterns())
@@ -119,6 +136,204 @@ def _fts_indexed_ids(c):
     # so it returns unindexed rows too. The docsize shadow table lists
     # the rowids actually present in the index.
     return {r[0] for r in c.execute("SELECT id FROM mem_fts_docsize")}
+
+# --- Migration backup -------------------------------------------------
+# Invariant: an existing database is never migrated in place (schema
+# change, backfill, FTS retrofit) without a verified, owner-only backup
+# of the pre-migration state first. Daily and import already back up;
+# this covers explicit migrate and any write that would migrate an old
+# database as a side effect. A WAL/journal sidecar without a main file
+# is leftover state a fresh database would silently ignore, so every
+# write path stops on it, not only import.
+_MIGRATION_BACKUP_DONE = False
+def _check_sidecar_without_main():
+    if DB.is_file() and DB.stat().st_size:
+        return
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = DB.with_name(DB.name + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            raise ValueError(
+                f"database sidecar without a main file: {sidecar}")
+def _verified_backup(prefix):
+    """Back up the existing DB and verify it before returning its path.
+
+    Owner-only, created exclusively, fsynced (file and directory), and
+    verified against one read snapshot: integrity, schema version,
+    schema, and the row count of every user table must match.
+    """
+    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    try:
+        c.execute("BEGIN")
+        tables = [r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        counts = {t: c.execute(
+            'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
+        ).fetchone()[0] for t in tables}
+        version = c.execute("PRAGMA user_version").fetchone()[0]
+        schema = c.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall()
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
+        for n in range(100):
+            dest_path = DB.parent / f"{prefix}_{stamp}_{os.getpid()}_{n}.db"
+            try:
+                fd = os.open(dest_path,
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            break
+        else:
+            raise ValueError("backup name collision")
+        try:
+            dest = sqlite3.connect(dest_path)
+            try:
+                c.backup(dest)
+            finally:
+                dest.close()
+            check = sqlite3.connect(f"file:{dest_path}?mode=ro", uri=True)
+            try:
+                check_tables = [r[0] for r in check.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                    " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+                check_counts = {t: check.execute(
+                    'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
+                ).fetchone()[0] for t in check_tables}
+                if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok" \
+                        or check.execute(
+                            "PRAGMA user_version").fetchone()[0] != version \
+                        or check_counts != counts \
+                        or check.execute(
+                            "SELECT type,name,sql FROM sqlite_master"
+                            " ORDER BY type,name").fetchall() != schema:
+                    raise ValueError("backup does not match source")
+            finally:
+                check.close()
+            fd = os.open(dest_path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            dir_fd = os.open(DB.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except BaseException:
+            dest_path.unlink(missing_ok=True)
+            raise
+        return dest_path
+    except sqlite3.Error as e:
+        raise ValueError(f"existing database unreadable, stopped: {e}")
+    finally:
+        c.close()
+def _migration_needed():
+    """True when conn() would change the existing database's schema or
+    backfill/rebuild it. Read-only probe; an unreadable or newer
+    database stops here instead of being written over."""
+    _check_sidecar_without_main()
+    if not DB.is_file() or DB.stat().st_size == 0:
+        return False
+    try:
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error as e:
+        raise ValueError(f"existing database unreadable, stopped: {e}")
+    try:
+        c.execute("PRAGMA busy_timeout=5000"); c.execute("BEGIN")
+        version = c.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"memory.db schema version {version} is newer than this "
+                f"tool ({SCHEMA_VERSION}); update the tool instead of "
+                "opening it")
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        if version < SCHEMA_VERSION or not {
+                "memories", "history", "search_misses", "relations",
+                "mem_fts"} <= tables:
+            return True
+        cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
+        hcols = {r[1] for r in c.execute("PRAGMA table_info(history)")}
+        mcols = {r[1] for r in c.execute("PRAGMA table_info(search_misses)")}
+        if not set(COLUMNS) <= cols or not set(HISTORY_COLUMNS) <= hcols \
+                or not {"q", "created"} <= mcols:
+            return True
+        if _fts_indexed_ids(c) != {r[0] for r in c.execute(
+                "SELECT id FROM memories")}:
+            return True
+        if c.execute("SELECT 1 FROM memories WHERE recorded_at IS NULL"
+                     " OR valid_from IS NULL OR status IS NULL"
+                     " OR resident IS NULL LIMIT 1").fetchone():
+            return True
+        if c.execute("SELECT 1 FROM history WHERE section IS NULL"
+                     " OR recorded_at IS NULL OR valid_from IS NULL"
+                     " OR valid_to IS NULL LIMIT 1").fetchone():
+            return True
+        if "at" in mcols and c.execute(
+                "SELECT 1 FROM search_misses WHERE created IS NULL"
+                " AND at IS NOT NULL LIMIT 1").fetchone():
+            return True
+        if "id" in hcols and c.execute(
+                "SELECT 1 FROM history WHERE memory_id IS NULL"
+                " AND id IS NOT NULL LIMIT 1").fetchone():
+            return True
+        if "at" in hcols and c.execute(
+                "SELECT 1 FROM history WHERE changed IS NULL"
+                " AND at IS NOT NULL LIMIT 1").fetchone():
+            return True
+        # Legacy history chain: only a mismatch needs the rewrite, so a
+        # migrated legacy database does not back up on every write.
+        legacy = c.execute(
+            "SELECT h.memory_id,h.changed,h.recorded_at,h.valid_from,"
+            "h.valid_to,m.created FROM history h"
+            " LEFT JOIN memories m ON m.id=h.memory_id"
+            " WHERE h.summary IS NULL AND h.changed IS NOT NULL"
+            " ORDER BY h.memory_id,h.changed,h.rowid").fetchall()
+        prev = {}
+        for mid, changed, rec, vf, vt, created in legacy:
+            start = prev.get(mid, created or changed)
+            if (rec, vf, vt) != (start, start, changed):
+                return True
+            prev[mid] = changed
+        if c.execute(
+                "SELECT 1 FROM memories WHERE EXISTS(SELECT 1 FROM history"
+                " WHERE history.memory_id=memories.id AND history.changed"
+                " > COALESCE(memories.recorded_at,'')) LIMIT 1").fetchone():
+            return True
+        # Datetime normalization rewrites stored values in place.
+        for tbl, names in (("memories", ("created", "updated", "deadline",
+                                         "valid_from", "valid_to",
+                                         "recorded_at", "last_used")),
+                           ("history", ("valid_from", "valid_to",
+                                        "recorded_at", "changed"))):
+            for col in names:
+                for (v,) in c.execute(
+                        f"SELECT {col} FROM {tbl} WHERE {col} IS NOT NULL"
+                        f" AND ({col} LIKE '% %' OR {col} LIKE '%+%'"
+                        f" OR {col} LIKE '%Z'"
+                        f" OR {col} GLOB '*-[0-9][0-9]:[0-9][0-9]'"
+                        f" OR length({col})=10)"):
+                    try:
+                        if _norm_dt(v) != v:
+                            return True
+                    except Exception:
+                        pass  # unparseable values are left as they are
+        return False
+    except sqlite3.Error as e:
+        raise ValueError(f"existing database unreadable, stopped: {e}")
+    finally:
+        c.close()
+def _ensure_migration_backup():
+    global _MIGRATION_BACKUP_DONE
+    if _MIGRATION_BACKUP_DONE:
+        _check_sidecar_without_main()
+        return None
+    if _migration_needed():
+        path = _verified_backup("memory_backup_premigrate")
+        _MIGRATION_BACKUP_DONE = True
+        return path
+    return None
 
 def _read_conn():
     """Read-only connection for pure reads. A read never creates the
@@ -166,6 +381,7 @@ def migrate():
         c.close()
 
 def conn(write=False):
+    _ensure_migration_backup()
     c = sqlite3.connect(DB, timeout=5)
     c.execute("PRAGMA busy_timeout=5000")
     c.execute("BEGIN IMMEDIATE")  # serialize migration against other writers
@@ -984,94 +1200,13 @@ def _pre_import_backup():
     Any existing non-empty database file is backed up first, even if
     every known table is empty: import migrates the schema in place,
     and an unrelated table or an old schema must still be revertible
-    from the backup. An unreadable existing database stops the
-    import instead of being treated as empty and written over. The
-    backup is created exclusively and verified before the import
-    proceeds: integrity, schema version, and the row count of every
-    user table must match the source, not just memories.
+    from the backup. The backup is the same verified, owner-only copy
+    as the pre-migration backup (one mechanism, not two).
     """
-    if not DB.exists() or DB.stat().st_size == 0:
-        # A WAL/journal sidecar without a main file is leftover state
-        # a fresh database would silently ignore: stop instead.
-        for suffix in ("-wal", "-shm", "-journal"):
-            sidecar = DB.with_name(DB.name + suffix)
-            if sidecar.exists() and sidecar.stat().st_size:
-                raise ValueError(
-                    f"database sidecar without a main file: {sidecar}")
+    _check_sidecar_without_main()
+    if not DB.is_file() or DB.stat().st_size == 0:
         return None
-    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    try:
-        # One read snapshot for the counts/schema the backup is
-        # verified against, so a concurrent writer cannot move the
-        # source between the count and the comparison.
-        c.execute("BEGIN")
-        tables = [r[0] for r in c.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-            " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-        counts = {t: c.execute(
-            'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
-        ).fetchone()[0] for t in tables}
-        version = c.execute("PRAGMA user_version").fetchone()[0]
-        schema = c.execute(
-            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-        ).fetchall()
-        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
-        for n in range(100):
-            dest_path = DB.parent / (
-                f"memory_backup_preimport_{stamp}_{os.getpid()}_{n}.db")
-            try:
-                fd = os.open(dest_path,
-                             os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                continue
-            os.close(fd)
-            break
-        else:
-            raise ValueError("pre-import backup name collision")
-        try:
-            dest = sqlite3.connect(dest_path)
-            try:
-                c.backup(dest)
-            finally:
-                dest.close()
-            check = sqlite3.connect(f"file:{dest_path}?mode=ro", uri=True)
-            try:
-                check_tables = [r[0] for r in check.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                    " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-                check_counts = {t: check.execute(
-                    'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
-                ).fetchone()[0] for t in check_tables}
-                if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok" \
-                        or check.execute(
-                            "PRAGMA user_version").fetchone()[0] != version \
-                        or check_counts != counts \
-                        or check.execute(
-                            "SELECT type,name,sql FROM sqlite_master"
-                            " ORDER BY type,name").fetchall() != schema:
-                    raise ValueError("pre-import backup does not match source")
-            finally:
-                check.close()
-            # The backup must survive a crash before the import
-            # writes: fsync the file and its directory.
-            fd = os.open(dest_path, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            dir_fd = os.open(DB.parent, os.O_DIRECTORY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except BaseException:
-            dest_path.unlink(missing_ok=True)
-            raise
-        return dest_path
-    except sqlite3.Error as e:
-        raise ValueError(f"existing database unreadable, import stopped: {e}")
-    finally:
-        c.close()
+    return _verified_backup("memory_backup_preimport")
 
 def import_rows(rows, allow_secret=False, _backup_path=None):
     """Import exported/existing memories preserving every field.
@@ -1196,6 +1331,11 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
             raise ValueError("import relation duplicated")
         seen_rel.add(key)
     backup = _pre_import_backup()
+    if backup is not None:
+        # The pre-import copy is also the pre-migration copy for the
+        # schema migration conn() is about to run in this process.
+        global _MIGRATION_BACKUP_DONE
+        _MIGRATION_BACKUP_DONE = True
     if _backup_path is not None:
         _backup_path.append(backup)
     c = conn(write=True)

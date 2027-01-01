@@ -10,7 +10,7 @@ description: "記憶の本体をSQLiteへ置き、記録した常駐目次ファ
 
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at、resident。全文検索はFTS5 trigram）
 - 目次：全体ルール冒頭に記録した常駐目次（常駐段階 resident=1 の分だけIDと1行の説明。resident=0 は目次に出さず検索で引く）。daily.py が MEMORY_INDEX で直接作り直す生成物で、手で足したり直したりしない
-- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / resident / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。秘密パターンの正本は `<memory-db>/secret_patterns.txt`（ツールと組で置き、原本と一致させる。欠けると入口で止まる）。export／importはhistoryとrelationsと検索の空振り記録も移し、importは移行先に既存のデータベースファイルがあれば（既知の表が空でも）先に控えを作って全表の件数で照合する
+- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / resident / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。秘密パターンの正本は templates/secret_patterns.txt で、全導入形で全体ルールと同じフォルダへ置く（原本と一致させる。mem.pyは置いた写しを探して読み、欠けると入口で止まる）。export／importはhistoryとrelationsと検索の空振り記録も移し、importは移行先に既存のデータベースファイルがあれば（既知の表が空でも）先に控えを作って全表の件数で照合する
 
 `<memory-db>` はツールを置いたフォルダに置き換える。置いたツールは、キット原本との一致を確認してから実行する（原本と違うものは実行しない。確認はdoctor）。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
 
@@ -19,7 +19,7 @@ description: "記憶の本体をSQLiteへ置き、記録した常駐目次ファ
 ## 使い方
 - 作業開始時、関係しそうな語で `python3 <memory-db>/mem.py search "<語>"` を引き、該当IDの本文を `get <id>` で読む。引いた語と結果は、入口点検表の宣言の段階（通常作業は1行、外部作用や不可逆な作業だけ全項目）で宣言する
 - 失敗・訂正・教訓のような学びは、追加の前に下の「学びの振り分け」で行き先を決める。事実・決定・進行中と、振り分けで記憶と判定したものは `add` でデータベースへ追加する。常駐目次は daily.py の生成物で手で足さない（すぐ反映したい場合は daily.py を1回実行する）。本文を目次へ書かない
-- 書き換えは `update` を使う（前の版が history 表に残る）。検索・get・index等の読み取りは読み取り専用接続で行い、データベースの作成も移行もしない。無い・旧い版の場合はエラーになるので、控えを取ってから `mem.py migrate` か daily.py で明示して移行する
+- 書き換えは `update` を使う（前の版が history 表に残る）。検索・get・index等の読み取りは読み取り専用接続で行い、データベースの作成も移行もしない。無い・旧い版の場合はエラーになるので、`mem.py migrate` か daily.py で明示して移行する（既存データベースの移行では照合済みの控えを自動で作る）
 - 毎日定時に控え作成・期限切れ（active）とvalid_to経過分（waitingを含む）の完了移行・期限を過ぎたwaitingの報告（期限だけでは完了にしない）・目次の作り直しを行う（daily.py）。重複や矛盾の意味の判断は月1回の監査で行い、毎日の機械処理とは分ける。消す前に控えを取り、戻せる形にする
 - 秘密の入口：パスワード・鍵・トークン・接続文字列は記憶の要約・本文・出所へ入れない（ツールも鍵らしい形を拒否する。秘密でない例示だけ明示して通す）。検索語として貼られた秘密も空振り記録へ残さない。入ってしまったら漏えいとして失効・交換し、本文だけでなくhistoryと控え・目次からも除去する
 - 検索試験：ツールと同じフォルダの search_test.tsv に語・期待するID・備考を残し、秘密そのものを検索語にしない。doctorは実検索の全文検索経路（FTS／LIKE）で上位5件に入るか判定する。言い回しを変えた語は備考を `similar:` で始めて分け、doctorでは判定せず（未判定として表示される）、月1回の監査で `mem.py search` の実経路で測る。全文検索のみと比べて悪くならないことも監査で確かめる（`test_mem.py` はツール自体の動作確認）

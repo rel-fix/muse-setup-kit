@@ -161,8 +161,10 @@ checks.append(("supersede rolls back on failure",
 # daily stops on schema-version mismatch: no backup pruning, no index.
 import subprocess, shutil, os
 daily_dir = pathlib.Path(tempfile.mkdtemp())
-for name in ("mem.py", "daily.py", "secret_patterns.txt"):
+for name in ("mem.py", "daily.py"):
     shutil.copy(pathlib.Path(__file__).parent / name, daily_dir / name)
+shutil.copy(pathlib.Path(__file__).parent.parent.parent / "templates"
+            / "secret_patterns.txt", daily_dir / "secret_patterns.txt")
 env = dict(os.environ, MEMORY_DB=str(daily_dir / "memory.db"),
            MEMORY_INDEX=str(daily_dir / "idx.md"))
 subprocess.run([sys.executable, str(daily_dir / "mem.py"), "add",
@@ -276,8 +278,10 @@ checks.append(("non-secret example can be recorded explicitly",
 # Daily end to end: waiting past deadline stays waiting (reported),
 # active past deadline completes, backup and index are produced.
 daily2 = pathlib.Path(tempfile.mkdtemp())
-for name in ("mem.py", "daily.py", "secret_patterns.txt"):
+for name in ("mem.py", "daily.py"):
     shutil.copy(pathlib.Path(__file__).parent / name, daily2 / name)
+shutil.copy(pathlib.Path(__file__).parent.parent.parent / "templates"
+            / "secret_patterns.txt", daily2 / "secret_patterns.txt")
 env2 = dict(os.environ, MEMORY_DB=str(daily2 / "memory.db"),
             MEMORY_INDEX=str(daily2 / "MEMORY_index.md"))
 for args in (["add", "進行中", "期限切れ待ち", "本文", "2000-01-01",
@@ -669,6 +673,66 @@ checks.append(("missing secret pattern file fails closed",
                _r.returncode == 1
                and "secret pattern file unavailable" in _r.stderr
                and not (_nopat / "memory.db").exists()))
+
+
+# Migration backup: migrating an existing database in place (explicit
+# migrate, or a write on an old database) first leaves a verified,
+# owner-only pre-migration backup holding the old schema; a sidecar
+# without a main file stops migrate/add, not only import.
+_legacy6_dir = pathlib.Path(tempfile.mkdtemp())
+_legacy6 = _legacy6_dir / "memory.db"
+lc = sqlite3.connect(_legacy6)
+lc.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY, section TEXT,"
+           " summary TEXT, body TEXT, created TEXT, updated TEXT,"
+           " deadline TEXT, status TEXT, source TEXT, uses INTEGER,"
+           " last_used TEXT, valid_from TEXT, valid_to TEXT,"
+           " recorded_at TEXT)")
+lc.execute("INSERT INTO memories(id,section,summary,body,status,uses)"
+           " VALUES(1,'s','移行前の要約','移行前の本文です','active',0)")
+lc.commit(); lc.close()
+mem.DB = _legacy6
+mem._MIGRATION_BACKUP_DONE = False
+mem.migrate()
+_premigrate = list(_legacy6_dir.glob("memory_backup_premigrate_*.db"))
+_premigrate_ok = len(_premigrate) == 1
+if _premigrate_ok:
+    bc = sqlite3.connect(f"file:{_premigrate[0]}?mode=ro", uri=True)
+    _bcols = {r[1] for r in bc.execute("PRAGMA table_info(memories)")}
+    _brow = bc.execute("SELECT summary FROM memories WHERE id=1").fetchone()
+    bc.close()
+    _premigrate_ok = ("resident" not in _bcols
+                      and _brow == ("移行前の要約",)
+                      and stat.S_IMODE(os.stat(_premigrate[0]).st_mode)
+                      == 0o600)
+checks.append(("migrate leaves verified pre-migration backup",
+               _premigrate_ok
+               and [r[0] for r in mem.index()] == [1]))
+mem.migrate()
+checks.append(("second migrate makes no second backup",
+               len(list(_legacy6_dir.glob(
+                   "memory_backup_premigrate_*.db"))) == 1))
+_side2 = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+pathlib.Path(str(_side2) + "-wal").write_bytes(b"x")
+mem.DB = _side2
+mem._MIGRATION_BACKUP_DONE = False
+checks.append(("sidecar without main database stops migrate and add",
+               _refused(lambda: mem.migrate())
+               and _refused(lambda: mem.add("事実", "要約", "本文"))
+               and not _side2.exists()))
+# Secret patterns are found beside the overall rules (an ancestor of
+# the tool folder), not only beside mem.py.
+_anc = pathlib.Path(tempfile.mkdtemp())
+(_anc / "tools").mkdir()
+shutil.copy(pathlib.Path(__file__).parent / "mem.py", _anc / "tools/mem.py")
+shutil.copy(pathlib.Path(__file__).parent.parent.parent / "templates"
+            / "secret_patterns.txt", _anc / "secret_patterns.txt")
+_r = subprocess.run([sys.executable, str(_anc / "tools/mem.py"), "add",
+                     "事実", "要約", "本文です"],
+                    env=dict(os.environ,
+                             MEMORY_DB=str(_anc / "memory.db")),
+                    capture_output=True, text=True)
+checks.append(("secret patterns found in ancestor folder",
+               _r.returncode == 0 and (_anc / "memory.db").exists()))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

@@ -6,16 +6,18 @@ import pathlib, shutil, sqlite3, subprocess, sys, tempfile
 doctor = pathlib.Path(__file__).parent / "doctor.py"
 real_tools = pathlib.Path(__file__).parent / "memory-db"
 forms = {
-    "最小": ["AGENTS.md", "intake_checklist.md", "agents/cat.md"],
-    "部分": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
+    "最小": ["AGENTS.md", "intake_checklist.md", "agents/cat.md",
+             "secret_patterns.txt"],
+    "部分": ["AGENTS.md", "intake_checklist.md", "secret_patterns.txt",
+             "skill-library/INDEX.md",
              "skill-library/usage.tsv", "skill-library/evaluation_list.md",
              "skill-library/missed_openings.tsv", "todo.md",
              "skill-library/example/SKILL.md"],
-    "フル": ["AGENTS.md", "intake_checklist.md", "skill-library/INDEX.md",
+    "フル": ["AGENTS.md", "intake_checklist.md", "secret_patterns.txt",
+             "skill-library/INDEX.md",
              "skill-library/usage.tsv", "skill-library/evaluation_list.md",
              "skill-library/missed_openings.tsv", "memory-db/mem.py",
              "memory-db/daily.py", "memory-db/test_mem.py",
-             "memory-db/secret_patterns.txt",
              "memory-db/search_test.tsv", "todo.md",
              "memory-db/MEMORY_index.md", "skill-library/example/SKILL.md",
              "memory-db/memory.db"],
@@ -91,9 +93,11 @@ def place(root, form):
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
         if f in ("memory-db/mem.py", "memory-db/daily.py",
-                 "memory-db/test_mem.py",
-                 "memory-db/secret_patterns.txt"):
+                 "memory-db/test_mem.py"):
             shutil.copy(real_tools / pathlib.Path(f).name, p)
+        elif f == "secret_patterns.txt":
+            shutil.copy(real_tools.parent.parent / "templates"
+                        / "secret_patterns.txt", p)
         elif f == "memory-db/memory.db":
             make_db(p)
         elif f == "skill-library/INDEX.md":
@@ -150,6 +154,8 @@ reg_header = header_for("部分").replace("スキル登録の正本：索引",
 (root / "AGENTS.md").write_text(reg_header)
 (root / "intake_checklist.md").write_text(contents["intake_checklist.md"])
 (root / "todo.md").write_text(contents["todo.md"])
+shutil.copy(real_tools.parent.parent / "templates/secret_patterns.txt",
+            root / "secret_patterns.txt")
 reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("registry-side passes without skill files", reg.returncode in (0, 3)))
 (root / "AGENTS.md").write_text(reg_header.replace("、スキル登録の正本：登録側", ""))
@@ -164,6 +170,8 @@ root = pathlib.Path(tempfile.mkdtemp())
 (root / "AGENTS.md").write_text(reg_header.replace("導入形：部分", "導入形：完成形"))
 (root / "intake_checklist.md").write_text(contents["intake_checklist.md"])
 (root / "todo.md").write_text(contents["todo.md"])
+shutil.copy(real_tools.parent.parent / "templates/secret_patterns.txt",
+            root / "secret_patterns.txt")
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("completed form passes", r.returncode in (0, 3)))
 (root / "AGENTS.md").write_text(reg_header.replace("導入形：部分", "導入形：不明形"))
@@ -612,6 +620,8 @@ root5 = pathlib.Path(tempfile.mkdtemp())
 (root5 / "AGENTS.md").write_text(reg_header)
 (root5 / "intake_checklist.md").write_text(contents["intake_checklist.md"])
 (root5 / "todo.md").write_text(contents["todo.md"])
+shutil.copy(real_tools.parent.parent / "templates/secret_patterns.txt",
+            root5 / "secret_patterns.txt")
 r = subprocess.run([sys.executable, str(doctor), str(root5)],
                    capture_output=True, text=True)
 checks.append(("registry-side is unverified exit 3",
@@ -772,10 +782,12 @@ checks.append(("registry-side usage record anywhere fails",
 # be read as valid patterns makes the scan unverified instead of
 # crashing or silently passing.
 kit_tmp = pathlib.Path(tempfile.mkdtemp())
-(kit_tmp / "tools/memory-db").mkdir(parents=True)
+(kit_tmp / "tools").mkdir(parents=True)
+(kit_tmp / "templates").mkdir(parents=True)
 shutil.copy(doctor, kit_tmp / "tools/doctor.py")
-patterns_text = (real_tools / "secret_patterns.txt").read_text()
-(kit_tmp / "tools/memory-db/secret_patterns.txt").write_text(
+patterns_text = (real_tools.parent.parent / "templates"
+                 / "secret_patterns.txt").read_text()
+(kit_tmp / "templates/secret_patterns.txt").write_text(
     patterns_text + "CUSTOMSECRET[0-9]+\n")
 root8 = pathlib.Path(tempfile.mkdtemp())
 place(root8, "最小")
@@ -786,7 +798,7 @@ checks.append(("secret pattern added in secret_patterns.txt is used by doctor",
                r.returncode == 1 and "secret-like text in record" in r.stdout
                and "CUSTOMSECRET123" not in r.stdout))
 (root8 / "agents/cat.md").write_text("# カテゴリ\n")
-(kit_tmp / "tools/memory-db/secret_patterns.txt").write_text("[\n")
+(kit_tmp / "templates/secret_patterns.txt").write_text("[\n")
 r = subprocess.run([sys.executable, str(kit_tmp / "tools/doctor.py"),
                     str(root8)], capture_output=True, text=True)
 checks.append(("invalid secret pattern file is unverified",
@@ -945,6 +957,86 @@ checks.append(("installed unit with placeholders fails",
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)
 checks.append(("bogus form rejected", bogus.returncode == 2))
+
+
+# Latest review batch: secret patterns readable in every form,
+# minimal branch values matching the placement table, recorded paths
+# with commas, per-scope git coverage, kit skills anywhere.
+root13 = pathlib.Path(tempfile.mkdtemp())
+place(root13, "最小")
+(root13 / "secret_patterns.txt").unlink()
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("missing secret patterns fails in minimal form",
+               r.returncode == 1
+               and "missing required file secret_patterns.txt" in r.stdout))
+shutil.copy(real_tools.parent.parent / "templates/secret_patterns.txt",
+            root13 / "secret_patterns.txt")
+with open(root13 / "secret_patterns.txt", "a") as f:
+    f.write("CUSTOMSECRET[0-9]+\n")
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("divergent secret patterns fails in minimal form",
+               r.returncode == 1
+               and "secret patterns differs from kit original" in r.stdout))
+shutil.copy(real_tools.parent.parent / "templates/secret_patterns.txt",
+            root13 / "secret_patterns.txt")
+(root13 / "sub").mkdir()
+shutil.copy(root13 / "secret_patterns.txt",
+            root13 / "sub/secret_patterns.txt")
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("extra secret patterns copy fails",
+               r.returncode == 1
+               and "outside the recorded locations" in r.stdout))
+(root13 / "sub/secret_patterns.txt").unlink()
+(root13 / "AGENTS.md").write_text(
+    header_for("最小").replace("スキル登録の正本：登録側",
+                               "スキル登録の正本：索引"))
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("minimal form with index registry fails",
+               r.returncode == 1 and "minimal form" in r.stdout))
+(root13 / "AGENTS.md").write_text(
+    header_for("最小").replace("todoの置き場所：既存のタスク管理",
+                               "todoの置き場所：todo.md"))
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("minimal form with placed todo fails",
+               r.returncode == 1 and "minimal form" in r.stdout))
+(root13 / "AGENTS.md").write_text(header_for("最小"))
+(root13 / "elsewhere/reference_use").mkdir(parents=True)
+(root13 / "elsewhere/reference_use/SKILL.md").write_text(
+    "---\nname: reference_use\ndescription: \"x\"\n---\n# x\n")
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("kit skill anywhere fails in minimal form",
+               r.returncode == 1 and "kit skills placed" in r.stdout))
+# A nested repository does not cover the placed folder itself.
+shutil.rmtree(root13 / "elsewhere")
+subprocess.run(["git", "-C", str(root13 / "sub"), "init", "-q"],
+               check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root13)],
+                   capture_output=True, text=True)
+checks.append(("nested repository alone leaves placed folder unverified",
+               "no git repository covers the placed folder" in r.stdout))
+# Recorded paths containing commas and spaces are read whole.
+root14 = pathlib.Path(tempfile.mkdtemp())
+place(root14, "部分")
+(root14 / "my, todo").mkdir()
+(root14 / "my, todo/todo.md").write_text(contents["todo.md"])
+(root14 / "my, logs").mkdir()
+(root14 / "AGENTS.md").write_text(
+    header_for("部分")
+    .replace("todoの置き場所：todo.md", "todoの置き場所：my, todo/todo.md")
+    .replace("ログの許す置き場所：logs", "ログの許す置き場所：my, logs"))
+r = subprocess.run([sys.executable, str(doctor), str(root14)],
+                   capture_output=True, text=True)
+checks.append(("recorded paths with commas are read whole",
+               r.returncode in (0, 3)
+               and "missing required file" not in r.stdout
+               and "recorded log location not found" not in r.stdout
+               and "invalid todo location" not in r.stdout))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

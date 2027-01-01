@@ -8,7 +8,8 @@ The introduction form recorded in AGENTS.md is the default; an explicit
 Checks are mechanical and read-only for the placed environment:
 nothing is fixed automatically and the placed database is opened
 read-only. Tool files are not judged by static shape: placed
-mem.py/daily.py/test_mem.py/secret_patterns.txt and kit skills must match the kit
+mem.py/daily.py/test_mem.py, the placed secret_patterns.txt, and kit
+skills must match the kit
 originals next to this script (identity and schema version), and
 whether the tools actually work is checked by running the placed
 copies in a temporary folder against a temporary database. systemd
@@ -24,8 +25,9 @@ never a silent pass. Safety/429 wording has one source of truth (the overall
 rules); doctor does not keyword-judge the 429 discrimination (that
 repeatedly passed on word presence alone), so it is reported as
 unverified for a manual check against the overall rules. Secret
-patterns likewise have one source: secret_patterns.txt beside the
-kit mem.py original, read as data here and loaded by mem.py itself,
+patterns likewise have one source: templates/secret_patterns.txt,
+placed beside the overall rules in every form, read as data here and
+loaded by mem.py itself (via the placed copy),
 not copied into either program; if that file cannot be read as valid
 patterns, the secret scan is unverified.
 Placed scripts are executed only when they match the kit originals: a mismatched script is reported, never run.
@@ -54,39 +56,56 @@ missed = root / "skill-library" / "missed_openings.tsv"
 evaluation = root / "skill-library" / "evaluation_list.md"
 
 form_names = {"最小": "minimal", "部分": "partial", "フル": "full", "完成形": "partial", "記憶DB移行形": "full"}
+RECORD_LABELS = ("導入形", "記憶の正本", "キットの版", "記憶ツールの置き場所",
+                 "記憶目次の置き場所", "記憶の日次処理の配線",
+                 "todoの置き場所", "スキル登録の正本", "ログの許す置き場所")
+def header_record(text, label):
+    # A value runs to the next known record label or the end of the
+    # line: paths with spaces or 、 in them are read whole, where
+    # truncating at the first 、 judged a different path than recorded.
+    others = "|".join(re.escape(x) for x in RECORD_LABELS if x != label)
+    m = re.search(re.escape(label) + r"[:：]\s*(.*?)"
+                  r"(?=(?:、\s*(?:" + others + r")[:：])|\n|$)", text)
+    if not m:
+        return None
+    value = m.group(1).strip().rstrip("、").strip()
+    return value or None
+def header_token(text, label):
+    value = header_record(text, label)
+    if not value or value.startswith("<"):
+        return None
+    return re.split(r"[\s、<]", value, maxsplit=1)[0] or None
 recorded_form = memory_dir = index_file = log_dir = todo_path = None
 if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
     m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
     if m:
         recorded_form = form_names[m.group(1)]
-    m = re.search(r"記憶ツールの置き場所[:：]\s*([^、<\n]+?)(?=[、\n]|$)", text)
-    if m:
-        memory_dir = pathlib.Path(m.group(1).strip())
+    _v = header_record(text, "記憶ツールの置き場所")
+    if _v and not _v.startswith("<"):
+        memory_dir = pathlib.Path(_v)
         if not memory_dir.is_absolute():
             memory_dir = root / memory_dir
-    m = re.search(r"記憶目次の置き場所[:：]\s*([^、<\n]+?)(?=[、\n]|$)", text)
-    if m:
-        index_file = pathlib.Path(m.group(1).strip())
+    _v = header_record(text, "記憶目次の置き場所")
+    if _v and not _v.startswith("<"):
+        index_file = pathlib.Path(_v)
         if not index_file.is_absolute():
             index_file = root / index_file
 wiring = None
 if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    m = re.search(r"記憶の日次処理の配線[:：]\s*([^\s、<]+)", text)
-    if m:
-        wiring = m.group(1)
+    wiring = header_token(text, "記憶の日次処理の配線")
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
 if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    m = re.search(r"記憶の正本[:：]\s*([^\s、<]+)", header)
+    _source = header_token(header, "記憶の正本")
     expected_source = ("データベース" if (recorded_form or form) == "full"
                        else "既存の記憶")
-    if not m:
+    if not _source:
         issues.append("memory source not recorded in AGENTS.md")
-    elif m.group(1) != expected_source:
-        issues.append(f"memory source {m.group(1)} does not match form {form}")
+    elif _source != expected_source:
+        issues.append(f"memory source {_source} does not match form {form}")
     if form != "full" and memory_dir is not None:
         issues.append("memory tool folder recorded but form is not full")
     if form != "full" and index_file is not None:
@@ -117,9 +136,7 @@ if agents.is_file():
     # different environment than the one recorded later).
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     agents_all = agents.read_text(errors="replace")
-    for label in ("導入形", "記憶の正本", "キットの版", "記憶ツールの置き場所",
-                  "記憶目次の置き場所", "記憶の日次処理の配線",
-                  "todoの置き場所", "スキル登録の正本", "ログの許す置き場所"):
+    for label in RECORD_LABELS:
         # A second "label:" anywhere in the file (header, bullet,
         # table row, quote, or mid-sentence) is a contradictory
         # record, not prose: the first match would otherwise win and
@@ -129,16 +146,10 @@ if agents.is_file():
         if len(re.findall(re.escape(label) + r"[:：]", agents_all)) > 1:
             issues.append(f"header record duplicated: {label}")
     def header_value(label):
-        m = re.search(re.escape(label) + r"[:：]\s*([^\s、<]+)", header)
-        return m.group(1) if m else None
+        return header_token(header, label)
     def header_path_value(label):
-        # Path records (todo / log location) may contain spaces, like
-        # the memory tool/index records: read to the 、 field
-        # delimiter instead of truncating at the first space and
-        # judging a different path than the one recorded.
-        m = re.search(re.escape(label) + r"[:：]\s*([^、<\n]+?)(?=[、\n]|$)",
-                      header)
-        return m.group(1).strip() if m else None
+        value = header_record(header, label)
+        return None if not value or value.startswith("<") else value
     # Entities outside the placed folder cannot be mechanically
     # verified here: registry-side registration (including its usage
     # and candidate records), existing memory, existing task
@@ -169,20 +180,21 @@ if agents.is_file():
         else:
             log_dir = log_path
 
-required = [agents, intake]
+required = [agents, intake, root / "secret_patterns.txt"]
 if form in ("partial", "full"):
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.is_file() else ""
-    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
-    if not m:
+    _registry = header_token(header, "スキル登録の正本")
+    if not _registry:
         issues.append("skill registry source not recorded in AGENTS.md")
-    elif m.group(1) not in ("登録側", "索引"):
-        issues.append(f"invalid skill registry source: {m.group(1)}")
-    elif m.group(1) == "索引":
+    elif _registry not in ("登録側", "索引"):
+        issues.append(f"invalid skill registry source: {_registry}")
+    elif _registry == "索引":
         required += [index, usage, evaluation, missed]
     # todo is required unless AGENTS.md records an existing task manager.
     agents_text = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.is_file() else ""
-    m = re.search(r"todoの置き場所[:：]\s*([^、<\n]+?)(?=[、\n]|$)", agents_text)
-    todo_value = m.group(1).strip() if m else None
+    todo_value = header_record(agents_text, "todoの置き場所")
+    if todo_value and todo_value.startswith("<"):
+        todo_value = None
     if not todo_value:
         issues.append("todo location not recorded in AGENTS.md")
     elif todo_value.endswith("todo.md"):
@@ -193,36 +205,34 @@ if form in ("partial", "full"):
     elif todo_value != "既存のタスク管理":
         issues.append(f"invalid todo location: {todo_value}")
 if form == "minimal" and agents.is_file():
-    # Minimal keeps existing mechanisms, but the header still records
-    # which ones, so a later reader can tell what the source of truth is.
+    # Minimal places only the overall rules, category files, and the
+    # intake checklist: memory, skill registration, and task
+    # management stay with the existing mechanisms. Recording the
+    # index or a placed todo.md as the source of truth is the partial
+    # form's branch (those records are placed there), so it is a
+    # contradiction here, not a second minimal variant doctor accepts
+    # while SETUP says not to place them.
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    for label, allowed in (("スキル登録の正本", ("登録側", "索引")),
-                           ("todoの置き場所", None)):
-        m = re.search(label + r"[:：]\s*([^、<\n]+?)(?=[、\n]|$)"
-                      if label == "todoの置き場所" else
-                      label + r"[:：]\s*([^\s、<]+)", header)
-        value = m.group(1).strip() if m else None
-        if not value:
-            issues.append(f"{label} not recorded in AGENTS.md")
-        elif allowed and value not in allowed:
-            issues.append(f"invalid {label}: {value}")
-        elif label == "todoの置き場所" and not (
-                value.endswith("todo.md") or value == "既存のタスク管理"):
-            issues.append(f"invalid todo location: {value}")
-        elif label == "スキル登録の正本" and value == "索引":
-            required += [index, usage, evaluation, missed]
-        elif label == "todoの置き場所" and value.endswith("todo.md"):
-            todo_path = pathlib.Path(value)
-            if not todo_path.is_absolute():
-                todo_path = root / todo_path
-            required.append(todo_path)
+    _registry = header_token(header, "スキル登録の正本")
+    if not _registry:
+        issues.append("skill registry source not recorded in AGENTS.md")
+    elif _registry != "登録側":
+        issues.append("skill registry source is not the existing "
+                      f"registration in minimal form: {_registry}")
+    _todo = header_record(header, "todoの置き場所")
+    if not _todo or _todo.startswith("<"):
+        issues.append("todo location not recorded in AGENTS.md")
+    elif _todo != "既存のタスク管理":
+        issues.append("todo location is not the existing task "
+                      f"management in minimal form: {_todo}")
 if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    if not re.search(r"ログの許す置き場所[:：]\s*[^、<\n]+", header):
+    _log = header_record(header, "ログの許す置き場所")
+    if not _log or _log.startswith("<"):
         issues.append("log location not recorded in AGENTS.md")
 if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    if not re.search(r"キットの版[:：]\s*[^\s、<]+", header):
+    if not header_token(header, "キットの版"):
         issues.append("kit version not recorded in AGENTS.md")
 if form == "full":
     if memory_dir is None:
@@ -230,8 +240,15 @@ if form == "full":
     else:
         required += [memory_dir / "mem.py", memory_dir / "daily.py",
                      memory_dir / "test_mem.py",
-                     memory_dir / "secret_patterns.txt",
                      memory_dir / "search_test.tsv", memory_dir / "memory.db"]
+        # mem.py finds the placed patterns beside the overall rules
+        # through an ancestor folder; a memory tool folder outside
+        # the placed root needs its own copy beside the tool (or
+        # MEMORY_SECRET_PATTERNS, which doctor cannot see).
+        try:
+            memory_dir.resolve().relative_to(root.resolve())
+        except ValueError:
+            required.append(memory_dir / "secret_patterns.txt")
     if index_file is not None:
         required.append(index_file)
 # Required files: existence and substance (a file, non-empty). The
@@ -291,13 +308,44 @@ def check_identity(placed, original, label, substitutions=()):
         return False
     return True
 
+# The secret patterns are placed beside the overall rules in every
+# form, so the entrance guard is readable without the memory tool;
+# the placed copy must match the kit original in every form.
+def _patterns_valid(path):
+    try:
+        lines = [l.strip() for l in path.read_text(
+            encoding="utf-8").splitlines()
+                 if l.strip() and not l.lstrip().startswith("#")]
+        return bool(lines) and all(re.compile(x) for x in lines)
+    except (OSError, ValueError, re.error):
+        return False
+_patterns_original = kit_dir.parent / "templates" / "secret_patterns.txt"
+if _patterns_original.is_file() and not _patterns_valid(_patterns_original):
+    # The kit original itself cannot be read as patterns: identity
+    # and the scan are unverified, not a placed-copy mismatch.
+    unverified.append("identity unverified (未確認): secret patterns")
+    patterns_identity = None
+else:
+    patterns_identity = check_identity(
+        root / "secret_patterns.txt", _patterns_original,
+        "secret patterns")
+if patterns_identity is True:
+    identity_ok_paths.add((root / "secret_patterns.txt").resolve())
 if form == "full" and memory_dir is not None:
     identity = {}
-    for name in ("mem.py", "daily.py", "test_mem.py", "secret_patterns.txt"):
+    for name in ("mem.py", "daily.py", "test_mem.py"):
         identity[name] = check_identity(
             memory_dir / name, kit_dir / "memory-db" / name, "tool")
         if identity[name] is True:
             identity_ok_paths.add((memory_dir / name).resolve())
+    if (memory_dir / "secret_patterns.txt").is_file() \
+            and patterns_identity is not None:
+        identity["secret_patterns.txt"] = check_identity(
+            memory_dir / "secret_patterns.txt", _patterns_original,
+            "secret patterns")
+        if identity["secret_patterns.txt"] is True:
+            identity_ok_paths.add(
+                (memory_dir / "secret_patterns.txt").resolve())
     placed_mem = memory_dir / "mem.py"
     original_mem = kit_dir / "memory-db" / "mem.py"
     if placed_mem.is_file() and original_mem.is_file():
@@ -308,7 +356,8 @@ if form == "full" and memory_dir is not None:
         if schema_version(placed_mem) != schema_version(original_mem):
             issues.append("mem.py schema version differs from kit original")
     if identity.get("mem.py") is not True or identity.get("daily.py") is not True \
-            or identity.get("secret_patterns.txt") is not True:
+            or patterns_identity is not True \
+            or identity.get("secret_patterns.txt", True) is not True:
         # Never execute a placed script that differs from the kit
         # original (or whose original is unavailable to compare).
         if (memory_dir / "mem.py").is_file() and (memory_dir / "daily.py").is_file():
@@ -317,8 +366,10 @@ if form == "full" and memory_dir is not None:
     elif (memory_dir / "mem.py").is_file() and (memory_dir / "daily.py").is_file():
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
-            for name in ("mem.py", "daily.py", "secret_patterns.txt"):
+            for name in ("mem.py", "daily.py"):
                 shutil.copy(memory_dir / name, tmp / name)
+            shutil.copy(root / "secret_patterns.txt",
+                        tmp / "secret_patterns.txt")
             env = dict(os.environ, MEMORY_DB=str(tmp / "memory.db"),
                        MEMORY_INDEX=str(tmp / "MEMORY_index.md"))
             def run(args, env=env):
@@ -432,8 +483,7 @@ if form == "full" and memory_dir is not None:
 # belongs only to the full form.
 if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
-    if m and m.group(1) == "登録側":
+    if header_token(header, "スキル登録の正本") == "登録側":
         if index.exists():
             issues.append("index-side record placed but registry is source INDEX.md")
         for name in ("usage.tsv", "missed_openings.tsv", "evaluation_list.md"):
@@ -441,9 +491,10 @@ if agents.is_file():
                 if ".git" not in f.parts:
                     issues.append("index-side record placed but registry "
                                   f"is source {f.relative_to(root)}")
-if form != "full" and (root / "skill-library").is_dir():
-    for skill in (root / "skill-library").rglob("sqlite_memory_index"):
-        issues.append("sqlite_memory_index placed but form is not full")
+if form != "full":
+    for skill in root.rglob("sqlite_memory_index"):
+        if ".git" not in skill.parts:
+            issues.append("sqlite_memory_index placed but form is not full")
 # Branch artifacts beyond the registry split: the minimal form places
 # no kit skills and no memory tool; non-full forms place no memory
 # tool files; the full form's memory skill belongs with the tool.
@@ -457,11 +508,12 @@ placed_skill_names = set()
 if (root / "skill-library").is_dir():
     for f in (root / "skill-library").rglob("SKILL.md"):
         placed_skill_names.add(f.parent.name)
-if form == "minimal" and placed_skill_names & (kit_skills | {"sqlite_memory_index"}):
+_anywhere_skill_names = {f.parent.name for f in root.rglob("SKILL.md")
+                         if ".git" not in f.parts}
+if form == "minimal" and _anywhere_skill_names & (kit_skills | {"sqlite_memory_index"}):
     issues.append("kit skills placed but form is minimal")
 if form != "full":
-    for name in ("mem.py", "daily.py", "search_test.tsv", "memory.db",
-                 "secret_patterns.txt"):
+    for name in ("mem.py", "daily.py", "search_test.tsv", "memory.db"):
         for f in sorted(root.rglob(name)):
             if ".git" not in f.parts:
                 issues.append("memory tool placed but form is not full "
@@ -481,14 +533,23 @@ if form != "full":
             and "skill-library/" in intake.read_text(errors="replace"):
         issues.append("skill-library reference remains in intake "
                       "checklist but form is minimal")
+for f in sorted(root.rglob("secret_patterns.txt")):
+    if ".git" in f.parts:
+        continue
+    if f.resolve() == (root / "secret_patterns.txt").resolve():
+        continue
+    if memory_dir is not None and f.resolve() == \
+            (memory_dir / "secret_patterns.txt").resolve():
+        continue
+    issues.append("secret patterns copy placed outside the recorded "
+                  f"locations {f.relative_to(root)}")
 # When the index is the registry source of truth, the placed skill
 # library must actually hold the kit skills for the form (the optional
 # codebase-explanation may be absent; registry-side placement is
 # outside the folder and stays a visual check).
 if form in ("partial", "full") and agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
-    if m and m.group(1) == "索引":
+    if header_token(header, "スキル登録の正本") == "索引":
         expected = kit_skills | ({"sqlite_memory_index"} if form == "full" else set())
         for name in sorted(expected - placed_skill_names):
             issues.append(f"kit skill not placed {name}")
@@ -753,9 +814,24 @@ for start_dir in [root, memory_dir,
         for git_marker in d.rglob(".git"):
             if ".git" not in git_marker.parent.parts:
                 _add_git_root(git_marker.parent)
-if not git_roots:
-    unverified.append("personal record exclusion unverified (未確認): "
-                      "no git repository covers the placed folder")
+# Coverage is per scope: a repository nested inside the placed
+# folder, or covering only the memory tool folder, does not cover
+# the placed folder itself. Any scope no repository covers stays
+# unverified instead of passing on another scope's repository.
+def _covered_by_git(path):
+    if path is None:
+        return True
+    target = path.resolve()
+    return any(target == g.resolve() or g.resolve() in target.parents
+               for g in git_roots)
+for _scope, _label in ((root, "the placed folder"),
+                       (memory_dir, "the memory tool folder"),
+                       (log_dir, "the recorded log location"),
+                       (index_file, "the recorded memory index"),
+                       (todo_path, "the recorded todo file")):
+    if not _covered_by_git(_scope):
+        unverified.append("personal record exclusion unverified (未確認): "
+                          f"no git repository covers {_label}")
 for git_root in git_roots:
     try:
         _tracked = subprocess.run(["git", "-C", str(git_root),
@@ -851,12 +927,13 @@ for git_root in git_roots:
             unverified.append(_msg)
 
 def _load_secret_patterns():
-    # One source of truth: secret_patterns.txt beside the kit mem.py
-    # original. mem.py loads the same file at runtime, so the scan
-    # and the entrance guard cannot drift, and neither program keeps
-    # a copied list. A missing or invalid file makes the secret scan
-    # unverified, not silently empty and not a crash.
-    original = kit_dir / "memory-db" / "secret_patterns.txt"
+    # One source of truth: templates/secret_patterns.txt in the kit,
+    # placed beside the overall rules in every form. mem.py loads the
+    # placed copy at runtime, so the scan and the entrance guard
+    # cannot drift, and neither program keeps a copied list. A missing
+    # or invalid file makes the secret scan unverified, not silently
+    # empty and not a crash.
+    original = kit_dir.parent / "templates" / "secret_patterns.txt"
     try:
         lines = [l.strip() for l in original.read_text(
             encoding="utf-8").splitlines()

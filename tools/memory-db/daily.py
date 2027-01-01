@@ -121,6 +121,9 @@ try:
         os.fsync(f.fileno())
     os.link(backup_tmp, backup_path)  # exclusive: never overwrite a backup
     backup_tmp.unlink()
+    # This verified copy is also the pre-migration backup for the
+    # migration conn() runs below; do not make a second one.
+    mem_tool._MIGRATION_BACKUP_DONE = True
     dir_fd = os.open(db.parent, os.O_DIRECTORY)
     try:
         os.fsync(dir_fd)
