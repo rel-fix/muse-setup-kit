@@ -493,6 +493,21 @@ if form == "full" and memory_dir is not None:
             except (OSError, subprocess.TimeoutExpired, sqlite3.Error):
                 issues.append("tool execution check failed: run error")
 
+def _intake_routes_to_sqlite():
+    # The correspondence-table row routing memory work to the
+    # database skill is the branch artifact; a prose mention that
+    # the skill is not used in this form is not routing.
+    if not intake.is_file():
+        return False
+    for line in intake.read_text(errors="replace").splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip().strip("`") for c in
+                 line.strip().strip("|").split("|")]
+        if "sqlite_memory_index" in cells:
+            return True
+    return False
+
 # Branch artifacts: registry-side source of truth must not also carry
 # the index-side records (double registration), and the memory skill
 # belongs only to the full form.
@@ -524,7 +539,9 @@ if form == "minimal" and _anywhere_skill_names & (kit_skills | {"sqlite_memory_i
                                                                   "codebase-explanation"}):
     issues.append("kit skills placed but form is minimal")
 if form != "full":
-    for name in ("mem.py", "daily.py", "search_test.tsv", "memory.db"):
+    for name in ("mem.py", "daily.py", "test_mem.py", "search_test.tsv",
+                 "memory.db", "memory-db-daily.service",
+                 "memory-db-daily.timer"):
         for f in sorted(root.rglob(name)):
             if ".git" not in f.parts:
                 issues.append("memory tool placed but form is not full "
@@ -535,7 +552,8 @@ if form != "full":
     # references entirely.
     if agents.is_file():
         agents_body = agents.read_text(errors="replace")
-        if "sqlite_memory_index" in agents_body or "mem.py search" in agents_body:
+        if "sqlite_memory_index" in agents_body or "mem.py" in agents_body \
+                or "MEMORY_INDEX" in agents_body:
             issues.append("database memory instructions remain but form "
                           "is not full")
         if form == "minimal" and "skill-library/" in agents_body:
@@ -544,6 +562,30 @@ if form != "full":
             and "skill-library/" in intake.read_text(errors="replace"):
         issues.append("skill-library reference remains in intake "
                       "checklist but form is minimal")
+    if intake.is_file() and _intake_routes_to_sqlite():
+        issues.append("database memory skill remains in intake "
+                      "checklist but form is not full")
+if form == "full":
+    # The full form's wiring is not only the tool files: the resident
+    # rules and the intake table must actually route memory work to
+    # the database skill/tool. Deleting that section while keeping
+    # the tools is a placement gap, not a variant. Whether the
+    # existing automatic memory really stopped, and whether the
+    # monthly audit is wired, are outside the placed folder: manual
+    # checks, reported unverified rather than silently passed.
+    if agents.is_file():
+        _body = agents.read_text(errors="replace")
+        if "sqlite_memory_index" not in _body and "mem.py search" not in _body:
+            issues.append("database memory instructions missing in "
+                          "overall rules but form is full")
+    if intake.is_file() and not _intake_routes_to_sqlite():
+        issues.append("database memory skill missing in intake "
+                      "checklist but form is full")
+    unverified.append("existing automatic memory unverified (未確認): "
+                      "that it stopped is a manual check of settings "
+                      "and absence of writes")
+    unverified.append("monthly audit wiring unverified (未確認): "
+                      "the monthly audit schedule is a manual check")
 def _memory_dir_outside_root():
     if memory_dir is None:
         return False
@@ -637,7 +679,8 @@ if form in ("partial", "full") and agents.is_file():
                 if line.startswith("## "):
                     in_table = "場面とスキルの対応" in line
                     continue
-                if not in_table or not line.startswith("|"):
+                if not in_table or not line.startswith("|") \
+                        or "---" in line:
                     continue
                 cells = [c.strip().strip("`") for c in
                          line.strip().strip("|").split("|")]
@@ -665,8 +708,10 @@ def check_paths(path, pattern):
             if not (root / p).exists() and not pathlib.Path(p).exists():
                 issues.append(f"missing path {path.name}:{n} {p}")
 
-for f in (agents, intake, index):
+for f in (agents, intake, index, usage, missed, evaluation):
     check_placeholders(f)
+if todo_path is not None:
+    check_placeholders(todo_path)
 check_paths(index, r"`([^`]+/SKILL\.md)`")
 check_paths(index, r"\|\s*([A-Za-z0-9_./-]+/SKILL\.md)\s*\|")
 if agents.is_file():
@@ -793,6 +838,25 @@ if index in required and index.is_file():
             if l.startswith("|") and "---" not in l and "スキル名" not in l]
     if not rows:
         issues.append("skill index has no rows")
+    # Candidates belong in the evaluation list; the index holds
+    # placed-and-later stages only. A candidate row in the index is
+    # the two records contradicting each other about the same skill.
+    _stage_col = None
+    for line in index.read_text(errors="replace").splitlines():
+        if not line.startswith("|") or "---" in line:
+            continue
+        cells = [c.strip().strip("`") for c in
+                 line.strip().strip("|").split("|")]
+        if "スキル名" in cells:
+            _stage_col = cells.index("段階") if "段階" in cells else None
+            if _stage_col is None:
+                issues.append("skill index has no stage column")
+            continue
+        if _stage_col is not None and len(cells) > _stage_col \
+                and cells[_stage_col] not in ("置き分け済み", "使用中",
+                                              "引退"):
+            issues.append("skill index stage is not a placed stage "
+                          f"{cells[_stage_col]}")
 if evaluation.is_file():
     for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
         if line.startswith("|") and "---" not in line and "名前" not in line:
@@ -899,8 +963,8 @@ for unit_root in [root] + ([memory_dir] if memory_dir is not None
 personal = re.compile(
     r"(^|/)((?-i:MEMORY)[^/]*\.md|todo\.md|usage\.tsv|missed_openings\.tsv|"
     r"evaluation_list\.md|memory\.db|search_test\.tsv|log_copies\.tsv|"
-    r"aggregation_start\.txt|memory_backup_[^/]*)$"
-    r"|(^|/)audit_[^/]*\.md$"
+    r"aggregation_start\.txt|memory_backup_[^/]*)(/.*)?$"
+    r"|(^|/)audit_[^/]*\.md(/.*)?$"
     r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
     r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*|"
     r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)(/.*)?$"
@@ -909,9 +973,10 @@ personal = re.compile(
     r"|(^|/)__pycache__/"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
     r"sqlite-journal|sqlite3-wal|sqlite3-shm|sqlite3-journal|"
-    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)$"
-    r"|(^|/)[^/]*export[^/]*\.(json|jsonl)$"
-    r"|(^|/)[^/]*\.jsonl$", re.I)
+    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)"
+    r"(/.*)?$"
+    r"|(^|/)[^/]*export[^/]*\.(json|jsonl)(/.*)?$"
+    r"|(^|/)[^/]*\.jsonl(/.*)?$", re.I)
 git_roots = []
 def _add_git_root(d):
     if d is not None and d not in git_roots:
@@ -1031,7 +1096,11 @@ for git_root in git_roots:
             if placed_patterns is not None \
                     and _same_file(name, placed_patterns):
                 return False
-        if personal.search(name):
+        # A trailing dot or space on a component (todo.md /notes,
+        # memory.db.) is the same record name on the filesystems
+        # that strip them; judge the stripped name too.
+        _stripped = "/".join(c.rstrip(" .") for c in name.split("/"))
+        if personal.search(name) or personal.search(_stripped):
             return True
         if any(_same_file(name, target)
                for target in (index_file, todo_path, log_file)
@@ -1117,6 +1186,15 @@ def scan_file(f):
                 tables = {r[0] for r in c.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")}
                 found = False
+                # The schema itself can carry a secret (a view or
+                # default value spelling one out) with no table row
+                # holding it; scan the definitions too.
+                for (sql,) in c.execute(
+                        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"):
+                    if looks_secret(sql):
+                        issues.append(
+                            f"secret-like text in database copy {f.name}")
+                        break
                 for table in sorted(tables):
                     if table.startswith("mem_fts") \
                             or table.startswith("sqlite_"):
@@ -1124,8 +1202,11 @@ def scan_file(f):
                     found = True
                     _q = '"' + table.replace('"', '""') + '"'
                     for row in c.execute(f"SELECT * FROM {_q}"):
-                        if any(looks_secret(v) for v in row
-                               if isinstance(v, str)):
+                        if any(looks_secret(
+                                v if isinstance(v, str)
+                                else v.decode(errors="replace")
+                                if isinstance(v, bytes) else "")
+                               for v in row):
                             issues.append(
                                 f"secret-like text in database copy {f.name}")
                             break
@@ -1208,6 +1289,7 @@ if memory_dir is not None:
     if extra.exists() and extra.resolve() not in [t.resolve() for t in test_tsvs]:
         test_tsvs.append(extra)
 for test_tsv in test_tsvs:
+    check_placeholders(test_tsv)
     rows = check_tsv(test_tsv, "query\texpected_id\tnote", 3, date_first=False)
     db = test_tsv.parent / "memory.db"
     if form == "full" and not db.exists():

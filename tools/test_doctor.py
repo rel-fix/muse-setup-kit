@@ -102,6 +102,13 @@ def place(root, form):
             make_db(p)
         elif f == "skill-library/INDEX.md":
             pass  # written above with the kit skill rows registered
+        elif f == "intake_checklist.md" and form in ("部分", "フル"):
+            p.write_text(contents[f]
+                         + "## 場面とスキルの対応\n"
+                         + "| 場面 | 開くスキル |\n|---|---|\n"
+                         + "| 例 | reference_use |\n"
+                         + ("| 記憶 | sqlite_memory_index |\n"
+                            if form == "フル" else ""))
         else:
             p.write_text(header_for(form) if f == "AGENTS.md"
                          else contents.get(f, "# x\n"))
@@ -119,7 +126,9 @@ def header_for(form):
             "## 安全側の最低限\n承認・秘密・外部コンテンツ・制限兆候。429は枠切れと制限兆候を見分ける。\n"
             "## 場面とカテゴリの対応\n"
             "| 場面 | 開くカテゴリファイル | 最低限 |\n|---|---|---|\n"
-            "| 例 | agents/cat.md | 例 |\n")
+            "| 例 | agents/cat.md | 例 |\n"
+            + ("記憶はスキル sqlite_memory_index で検索する。\n"
+               if form == "フル" else ""))
 
 checks = []
 for form, files in forms.items():
@@ -1359,6 +1368,103 @@ checks.append(("secret shape in extra database table fails",
                r.returncode == 1
                and "secret-like text in database copy memory.db"
                in r.stdout))
+
+
+# Latest review batch: personal-record-named folders and trailing
+# dot/space names do not escape; a secret in database schema or a
+# BLOB cell is scanned; non-full forms flag the whole memory tool
+# set and a leftover database route in the intake table, the full
+# form flags a deleted database route; unreplaced record templates
+# and a candidate stage in the index fail; every kit skill carries
+# the secret-destination source reference beyond its opening.
+root25 = pathlib.Path(tempfile.mkdtemp())
+place(root25, "最小")
+for _rel in ("todo.md/notes.txt", "backup.db/notes.txt",
+             "usage.tsv /notes.txt", "memory.db./notes.txt"):
+    _f = root25 / _rel
+    _f.parent.mkdir(parents=True, exist_ok=True)
+    _f.write_text("x\n")
+subprocess.run(["git", "-C", str(root25), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(root25), "add", "-f", "todo.md/notes.txt",
+                "backup.db/notes.txt", "usage.tsv /notes.txt",
+                "memory.db./notes.txt"], check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root25)],
+                   capture_output=True, text=True)
+checks.append(("personal-record folders and trailing names are tracked",
+               r.returncode == 1
+               and "personal record tracked by git todo.md/notes.txt"
+               in r.stdout
+               and "personal record tracked by git backup.db/notes.txt"
+               in r.stdout
+               and "personal record tracked by git usage.tsv /notes.txt"
+               in r.stdout
+               and "personal record tracked by git memory.db./notes.txt"
+               in r.stdout))
+root26 = pathlib.Path(tempfile.mkdtemp())
+place(root26, "フル")
+_c26 = sqlite3.connect(root26 / "memory-db/memory.db")
+_c26.execute("CREATE VIEW leak AS SELECT 'token " + "ghp_" + "A" * 24
+             + "' AS x")
+_c26.execute("CREATE TABLE blobbed(note BLOB)")
+_c26.execute("INSERT INTO blobbed VALUES(?)",
+             (("token " + "ghp_" + "B" * 24).encode(),))
+_c26.commit(); _c26.close()
+r = subprocess.run([sys.executable, str(doctor), str(root26)],
+                   capture_output=True, text=True)
+checks.append(("secret in database schema and blob cell fails",
+               r.returncode == 1
+               and r.stdout.count("secret-like text in database copy") >= 2))
+root27 = pathlib.Path(tempfile.mkdtemp())
+place(root27, "部分")
+(root27 / "test_mem.py").write_text("# x\n")
+(root27 / "memory-db-daily.timer").write_text("[Timer]\n")
+with open(root27 / "intake_checklist.md", "a") as f:
+    f.write("| 記憶 | sqlite_memory_index |\n")
+r = subprocess.run([sys.executable, str(doctor), str(root27)],
+                   capture_output=True, text=True)
+checks.append(("non-full memory tool set and intake route fail",
+               r.returncode == 1
+               and "memory tool placed but form is not full test_mem.py"
+               in r.stdout
+               and "memory-db-daily.timer" in r.stdout
+               and "database memory skill remains in intake" in r.stdout))
+root28 = pathlib.Path(tempfile.mkdtemp())
+place(root28, "フル")
+(root28 / "AGENTS.md").write_text(
+    (root28 / "AGENTS.md").read_text().replace(
+        "記憶はスキル sqlite_memory_index で検索する。\n", ""))
+(root28 / "intake_checklist.md").write_text(
+    contents["intake_checklist.md"])
+r = subprocess.run([sys.executable, str(doctor), str(root28)],
+                   capture_output=True, text=True)
+checks.append(("full form without database route fails",
+               r.returncode == 1
+               and "database memory instructions missing" in r.stdout
+               and "database memory skill missing in intake" in r.stdout
+               and "existing automatic memory unverified" in r.stdout
+               and "monthly audit wiring unverified" in r.stdout))
+root29 = pathlib.Path(tempfile.mkdtemp())
+place(root29, "部分")
+shutil.copy(real_tools.parent.parent / "templates/todo.md",
+            root29 / "todo.md")
+shutil.copy(real_tools.parent.parent / "templates/evaluation_list.md",
+            root29 / "skill-library/evaluation_list.md")
+_idx29 = root29 / "skill-library/INDEX.md"
+_idx29.write_text(_idx29.read_text().replace(
+    "| 例 | reference_use | 使用中 |", "| 例 | reference_use | 候補 |"))
+r = subprocess.run([sys.executable, str(doctor), str(root29)],
+                   capture_output=True, text=True)
+checks.append(("unreplaced record templates and candidate index stage fail",
+               r.returncode == 1
+               and "placeholder todo.md" in r.stdout
+               and "placeholder evaluation_list.md" in r.stdout
+               and "skill index stage is not a placed stage 候補"
+               in r.stdout))
+_kit29 = real_tools.parent.parent
+checks.append(("every kit skill references the secret source beyond opening",
+               all(p.read_text().count(
+                   "禁止先の正本は全体ルールの安全側の最低限") >= 2
+                   for p in _kit29.glob("skills/*/SKILL.md"))))
 
 
 for name, ok in checks:
