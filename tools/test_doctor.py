@@ -25,9 +25,9 @@ contents = {
     "skill-library/usage.tsv": "date\tname\tscene\taggregated\n",
     "skill-library/missed_openings.tsv": "date\tscene\tmissed\tkind\treview_by\n",
     "memory-db/search_test.tsv": "query\texpected_id\tnote\n",
-    "intake_checklist.md": "# 入口点検表\n分類と宣言の段階。\n",
-    "skill-library/INDEX.md": "# スキル索引\n| カテゴリ | スキル名 | 置き場所 |\n|---|---|---|\n| 例 | example | skill-library/example/SKILL.md |\n",
-    "skill-library/evaluation_list.md": "# 評価一覧\n| 名前 | 状態 |\n|---|---|\n",
+    "intake_checklist.md": "# 入口点検表\n分類と宣言の段階。記憶とスキルを検索し、秘密は入れない。\n",
+    "skill-library/INDEX.md": "# スキル索引\n| カテゴリ | スキル名 | 段階 | 累計使用回数 | 置き場所 |\n|---|---|---|---|---|\n| 例 | example | 使用中 | 0 | skill-library/example/SKILL.md |\n",
+    "skill-library/evaluation_list.md": "# 評価一覧\n状態は候補／精査済み／取り込み済み／見送り。\n| 名前 | 状態 |\n|---|---|\n",
     "todo.md": "# Todo\n| 期限 | 内容 | 状態 |\n|---|---|---|\n",
     "agents/cat.md": "# カテゴリ\n",
     "skill-library/example/SKILL.md": "# example\n",
@@ -74,9 +74,11 @@ def header_for(form):
     tool = ("記憶ツールの置き場所：memory-db、"
             "記憶目次の置き場所：memory-db/MEMORY_index.md、"
             if form == "フル" else "")
-    return (f"- 導入形：{form}、記憶の正本：{source}、{tool}"
-            "todoの置き場所：todo.md、スキル登録の正本：索引\n"
-            "## 安全側の最低限\n## 場面とカテゴリの対応\n"
+    return (f"- 導入形：{form}、記憶の正本：{source}、キットの版：test、{tool}"
+            "todoの置き場所：todo.md、スキル登録の正本：索引、"
+            "ログの許す置き場所：logs\n"
+            "## 安全側の最低限\n承認・秘密・外部コンテンツ・制限兆候。\n"
+            "## 場面とカテゴリの対応\n"
             "| 場面 | 開くカテゴリファイル | 最低限 |\n|---|---|---|\n"
             "| 例 | agents/cat.md | 例 |\n")
 
@@ -139,7 +141,7 @@ root = pathlib.Path(tempfile.mkdtemp())
 place(root, "フル")
 dbp = root / "memory-db/memory.db"
 make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
-(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n- [1] s: 記憶の要約\n")
+(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
 (root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("valid search test row passes", r.returncode == 0))
@@ -211,7 +213,7 @@ r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
 checks.append(("memory index mismatch fails",
                r.returncode == 1 and "memory index ids differ" in r.stdout))
-(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n- [1] s: 記憶の要約\n")
+(root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
 c = sqlite3.connect(dbp)
 c.execute("DROP TABLE mem_fts")
 c.execute("CREATE VIRTUAL TABLE mem_fts USING fts5(summary, body,"
@@ -239,6 +241,93 @@ r = subprocess.run([sys.executable, str(doctor), str(root)],
                    capture_output=True, text=True)
 checks.append(("tracked personal record fails",
                r.returncode == 1 and "tracked by git" in r.stdout))
+
+# String stub tool (right names and strings, empty bodies), systemd
+# keys in comments / wrong sections, registry-side index records,
+# stale extra FTS terms, secret in DB, unignored personal record,
+# index summary mismatch, daily service index-path mismatch.
+(root / "memory-db/mem.py").write_text(
+    "def conn(): pass\ndef search(q): pass\ndef add(a,b,c): pass\n"
+    "def update(i,a,b): pass\ndef index(): pass\ndef reorg(): pass\n"
+    "X = \"content='memories' mem_fts\"\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("string stub tool fails",
+               r.returncode == 1 and "does not look like" in r.stdout))
+shutil.copy(real_tools / "mem.py", root / "memory-db/mem.py")
+(root / "memory-db/memory-db-daily.service").write_text(
+    "# [Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
+    + str(root / "memory-db/daily.py") + "\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("systemd comment section fails",
+               r.returncode == 1 and "without [Unit]" in r.stdout))
+(root / "memory-db/memory-db-daily.service").write_text(
+    "[Unit]\nExecStart=/usr/bin/python3 " + str(root / "memory-db/daily.py")
+    + "\n[Service]\nType=oneshot\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("systemd ExecStart in wrong section fails",
+               r.returncode == 1 and "without ExecStart" in r.stdout))
+(root / "memory-db/memory-db-daily.service").write_text(
+    "[Unit]\n[Service]\nType=oneshot\n"
+    "Environment=MEMORY_INDEX=/tmp/elsewhere.md\n"
+    "ExecStart=/usr/bin/python3 " + str(root / "memory-db/daily.py") + "\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("systemd MEMORY_INDEX mismatch fails",
+               r.returncode == 1 and "MEMORY_INDEX differs" in r.stdout))
+(root / "memory-db/memory-db-daily.service").write_text(
+    "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
+    + str(root / "memory-db/daily.py") + "\n")
+# Stale extra FTS terms: current text matches, old terms remain indexed.
+c = sqlite3.connect(dbp)
+c.execute("INSERT INTO mem_fts(rowid,summary,body)"
+          " VALUES(1,'記憶の要約','古い残りの本文です')")
+c.commit(); c.close()
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("stale extra fts terms fail",
+               r.returncode == 1 and "mem_fts contents differ" in r.stdout))
+make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY.md\n## s\n- [1] 違う説明\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("memory index summary mismatch fails",
+               r.returncode == 1 and "memory index ids differ" in r.stdout))
+(root / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+fake = "ghp_" + "A" * 24
+c = sqlite3.connect(dbp)
+c.execute("UPDATE memories SET body=? WHERE id=1", ("token " + fake,))
+c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
+c.commit(); c.close()
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("secret in database fails without quoting",
+               r.returncode == 1 and "secret-like text in memory 1" in r.stdout
+               and fake not in r.stdout))
+make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root / "todo2.md").write_text("# x\n")
+(root / "sub").mkdir(exist_ok=True)
+(root / "sub/todo.md").write_text("# 個人\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)],
+                   capture_output=True, text=True)
+checks.append(("unignored personal record fails",
+               r.returncode == 1 and "not ignored by git" in r.stdout))
+(root / "sub/todo.md").unlink(); (root / "todo2.md").unlink()
+# Registry-side source with index-side records placed.
+root2 = pathlib.Path(tempfile.mkdtemp())
+place(root2, "部分")
+(root2 / "AGENTS.md").write_text(
+    header_for("部分").replace("スキル登録の正本：索引",
+                               "スキル登録の正本：登録側"))
+r = subprocess.run([sys.executable, str(doctor), str(root2)],
+                   capture_output=True, text=True)
+checks.append(("registry-side with index records fails",
+               r.returncode == 1 and "registry is source" in r.stdout))
+
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)

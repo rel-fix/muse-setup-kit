@@ -296,6 +296,65 @@ checks.append(("daily keeps waiting, completes active, backs up, indexes",
                and len(list(daily2.glob("memory_backup_*.db"))) == 1
                and not list(daily2.glob("*.tmp"))))
 
+# FTS drift in the stale-extra direction, secret via status source,
+# done facts leaving current search, concurrent writers, and a
+# leftover daily lock file not wedging the next run.
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+did = mem.add("事実", "ずれ確認の要約", "現在の本文です")
+checks.append(("fts_drift false when clean", mem.fts_drift() is False))
+dc = sqlite3.connect(mem.DB)
+dc.execute("INSERT INTO mem_fts(rowid,summary,body)"
+           " VALUES(?,'ずれ確認の要約','古い残りの本文です')", (did,))
+dc.commit(); dc.close()
+checks.append(("fts_drift detects stale extra terms", mem.fts_drift() is True))
+try:
+    mem.search_fts_only("現在の本文")
+    drift_measure_ok = False
+except ValueError:
+    drift_measure_ok = True
+checks.append(("pure FTS measurement refuses drifted index", drift_measure_ok))
+mem.rebuild_fts()
+checks.append(("rebuild clears drift", mem.fts_drift() is False))
+try:
+    mem.set_status(did, "waiting", source="token " + fake)
+    status_secret_ok = False
+except ValueError:
+    status_secret_ok = True
+checks.append(("secret via status source refused", status_secret_ok))
+mem.set_status(did, "done")
+checks.append(("done fact leaves current search and index",
+               did not in [r[0] for r in mem.search_fts("現在の本文", 5)]
+               and did not in [r[0] for r in mem.index()]))
+import threading
+race_old = mem.add("事実", "競合の旧事実", "競合確認の本文")
+results = []
+def race_supersede(n):
+    try:
+        results.append(("ok", mem.supersede(race_old, "事実",
+                                            f"競合の新事実{n}", "新しい本文")))
+    except Exception as e:
+        results.append(("ng", str(e)))
+threads = [threading.Thread(target=race_supersede, args=(n,))
+           for n in range(4)]
+for t in threads: t.start()
+for t in threads: t.join()
+checks.append(("concurrent supersede has exactly one winner",
+               sum(1 for kind, _ in results if kind == "ok") == 1))
+adds = []
+def race_add(n):
+    adds.append(mem.add("事実", f"並行追加{n}", "並行追加の本文"))
+threads = [threading.Thread(target=race_add, args=(n,)) for n in range(8)]
+for t in threads: t.start()
+for t in threads: t.join()
+checks.append(("concurrent adds all land with distinct ids",
+               len(adds) == 8 and len(set(adds)) == 8))
+(daily2 / "memory.db.daily.lock").write_text("99999 leftover\n")
+r = subprocess.run([sys.executable, str(daily2 / "daily.py")], env=env2,
+                   capture_output=True, text=True)
+checks.append(("leftover daily lock file does not wedge next run",
+               r.returncode == 0))
+
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")

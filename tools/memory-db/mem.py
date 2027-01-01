@@ -38,7 +38,7 @@ UTC and must not be mixed in, or closed facts linger for the UTC offset.
 
 The database lives next to this script as memory.db, or at $MEMORY_DB.
 """
-import sqlite3, sys, pathlib, os, datetime, re, math, hashlib
+import sqlite3, sys, pathlib, os, datetime, re, math, hashlib, tempfile, threading
 from collections import Counter
 
 DB = pathlib.Path(os.environ.get("MEMORY_DB", pathlib.Path(__file__).parent / "memory.db"))
@@ -71,6 +71,14 @@ _SECRET_PATTERNS = [re.compile(x) for x in (
     r"\bsk-[A-Za-z0-9_-]{20,}\b",
     r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
     r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}",
+    r"\bAIza[0-9A-Za-z_-]{20,}\b",
+    r"\bglpat-[A-Za-z0-9_-]{20,}\b",
+    r"\bnpm_[A-Za-z0-9]{20,}\b",
+    r"\bpypi-[A-Za-z0-9_-]{20,}\b",
+    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+    r"(?i)\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s]{8,}",
+    r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
+    r"AGE-SECRET-KEY-[A-Z0-9]{20,}",
 )]
 def _looks_secret(text):
     return any(p.search(text or "") for p in _SECRET_PATTERNS)
@@ -122,7 +130,7 @@ def _read_conn():
             pass
     return conn()
 
-def conn():
+def conn(write=False):
     c = sqlite3.connect(DB, timeout=5)
     c.execute("PRAGMA busy_timeout=5000")
     c.execute("BEGIN IMMEDIATE")  # serialize migration against other writers
@@ -206,6 +214,14 @@ def conn():
             except Exception: pass
     if version < SCHEMA_VERSION:
         c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    c.execute("UPDATE memories SET status='active' WHERE status IS NULL")
+    if write:
+        # Keep the BEGIN IMMEDIATE transaction open: the caller's
+        # check-and-write steps then run under the same write lock as
+        # the migration, so a concurrent writer cannot slip between a
+        # check (exists / still current / no successor) and the write.
+        # The caller commits or rolls back and closes.
+        return c
     c.commit()
     return c
 
@@ -246,10 +262,15 @@ def add(section, summary, body, deadline=None, source=None,
         raise ValueError(f"bad status: {status}")
     deadline, valid_from, recorded_at = (_norm_dt(deadline), _norm_dt(valid_from),
                                          _norm_dt(recorded_at))
-    c = conn()
-    new_id = _insert(c, section, summary, body, _now(), deadline, source,
-                     valid_from, recorded_at, status)
-    c.commit(); return new_id
+    c = conn(write=True)
+    try:
+        new_id = _insert(c, section, summary, body, _now(), deadline, source,
+                         valid_from, recorded_at, status)
+        c.commit(); return new_id
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
 
 def update(i, summary, body, valid_from=None, allow_secret=False):
     """Replace a fact's text. The previous version is closed into history
@@ -259,14 +280,20 @@ def update(i, summary, body, valid_from=None, allow_secret=False):
     valid_to (scheduled close) is kept as is."""
     _check_secret(allow_secret, summary, body)
     valid_from = _norm_dt(valid_from)
-    c = conn()
+    c = conn(write=True)
+    try:
+        return _update(c, i, summary, body, valid_from)
+    finally:
+        c.close()
+
+def _update(c, i, summary, body, valid_from):
     old = c.execute("SELECT section,summary,body,valid_from,recorded_at,valid_to"
                     " FROM memories WHERE id=?", (i,)).fetchone()
     if not old:
-        return False
+        c.rollback(); return False
     now = _now()
     if old[5] is not None and old[5] <= now:
-        return False
+        c.rollback(); return False
     c.execute("INSERT INTO history(memory_id,section,summary,body,changed,valid_from,valid_to,recorded_at)"
               " VALUES(?,?,?,?,?,?,?,?)",
               (i, old[0], old[1], old[2], now, old[3], now, old[4]))
@@ -279,14 +306,18 @@ def update(i, summary, body, valid_from=None, allow_secret=False):
 def close(i, valid_to=None):
     """End a fact without deleting it: it leaves the index and current
     search, and stays readable through `asof`."""
-    c = conn(); now = _now()
-    end = valid_to or now
-    end = _norm_dt(end)
-    cur = c.execute("UPDATE memories SET valid_to=?,"
-                    "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
-                    " WHERE id=? AND (valid_to IS NULL OR valid_to > ?)",
-                    (end, end, now, now, i, end))
-    c.commit(); return cur.rowcount > 0
+    end = _norm_dt(valid_to or _now()); now = _now()
+    c = conn(write=True)
+    try:
+        cur = c.execute("UPDATE memories SET valid_to=?,"
+                        "status=CASE WHEN ?<=? THEN 'done' ELSE status END,updated=?"
+                        " WHERE id=? AND (valid_to IS NULL OR valid_to > ?)",
+                        (end, end, now, now, i, end))
+        c.commit(); return cur.rowcount > 0
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
 
 def supersede(old_id, section, summary, body, valid_from=None,
               allow_secret=False):
@@ -295,17 +326,23 @@ def supersede(old_id, section, summary, body, valid_from=None,
     closed old_id raises ValueError and creates nothing."""
     _check_secret(allow_secret, section, summary, body)
     valid_from = _norm_dt(valid_from)
-    c = conn()
+    c = conn(write=True)
+    try:
+        return _supersede(c, old_id, section, summary, body, valid_from)
+    finally:
+        c.close()
+
+def _supersede(c, old_id, section, summary, body, valid_from):
     old = c.execute("SELECT valid_to FROM memories WHERE id=?",
                     (old_id,)).fetchone()
     if old is None:
-        raise ValueError(f"old id not found: {old_id}")
+        c.rollback(); raise ValueError(f"old id not found: {old_id}")
     now = _now()
     if old[0] is not None and old[0] <= now:
-        raise ValueError(f"old id already closed: {old_id}")
+        c.rollback(); raise ValueError(f"old id already closed: {old_id}")
     if c.execute("SELECT 1 FROM relations WHERE b=? AND kind='supersedes'",
                  (old_id,)).fetchone():
-        raise ValueError(f"old id already superseded: {old_id}")
+        c.rollback(); raise ValueError(f"old id already superseded: {old_id}")
     start = valid_from or now
     # One transaction: a failure must not leave both facts current.
     try:
@@ -327,18 +364,24 @@ def relate(a, b, kind="supersedes"):
         raise ValueError("self relation")
     if kind != "supersedes":
         raise ValueError(f"unknown kind: {kind}")
-    c = conn()
+    c = conn(write=True)
+    try:
+        return _relate(c, a, b, kind)
+    finally:
+        c.close()
+
+def _relate(c, a, b, kind):
     if c.execute("SELECT 1 FROM relations WHERE b=? AND kind='supersedes'",
                  (b,)).fetchone():
-        raise ValueError("old id already has a successor")
+        c.rollback(); raise ValueError("old id already has a successor")
     if c.execute("SELECT 1 FROM relations WHERE (a=? AND b=?) OR (a=? AND b=?)",
                  (a, b, b, a)).fetchone():
-        raise ValueError("relation already exists")
+        c.rollback(); raise ValueError("relation already exists")
     seen, stack = set(), [b]
     while stack:
         x = stack.pop()
         if x == a:
-            raise ValueError("relation cycle")
+            c.rollback(); raise ValueError("relation cycle")
         if x in seen:
             continue
         seen.add(x)
@@ -346,7 +389,7 @@ def relate(a, b, kind="supersedes"):
             "SELECT b FROM relations WHERE a=?", (x,)).fetchall()]
     for i in (a, b):
         if c.execute("SELECT 1 FROM memories WHERE id=?", (i,)).fetchone() is None:
-            raise ValueError(f"id not found: {i}")
+            c.rollback(); raise ValueError(f"id not found: {i}")
     c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,?)", (a, b, kind))
     c.commit(); return True
 
@@ -384,8 +427,53 @@ def _like_escape(text):
 def _current():
     # Local-naive "now" as a bound parameter; SQL 'now' is UTC (see above).
     now = _now()
-    return ("(m.valid_to IS NULL OR m.valid_to > ?)"
+    return ("m.status IN ('active','waiting')"
+            " AND (m.valid_to IS NULL OR m.valid_to > ?)"
             " AND (m.valid_from IS NULL OR m.valid_from <= ?)", (now, now))
+
+def _fts_vocab(c):
+    c.execute("DROP TABLE IF EXISTS mem_fts_vocab_check")
+    c.execute("CREATE VIRTUAL TABLE mem_fts_vocab_check"
+              " USING fts5vocab(mem_fts, 'instance')")
+    try:
+        return set(c.execute(
+            "SELECT term,doc,offset FROM mem_fts_vocab_check").fetchall())
+    finally:
+        c.execute("DROP TABLE mem_fts_vocab_check")
+
+def fts_drift():
+    """True when the FTS index contents differ from memories in either
+    direction (missing terms or stale extra terms). MATCH-ing chunks of
+    the current text only sees missing terms, so compare the indexed
+    vocabulary of a snapshot copy before and after a rebuild. The real
+    database is opened read-only and never rebuilt here."""
+    if not DB.is_file():
+        return True
+    src = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    tmp.close()
+    try:
+        src.execute("PRAGMA busy_timeout=5000")
+        dest = sqlite3.connect(tmp.name)
+        try:
+            src.backup(dest)
+        finally:
+            dest.close()
+        c = sqlite3.connect(tmp.name)
+        try:
+            if not c.execute("SELECT 1 FROM sqlite_master"
+                             " WHERE name='mem_fts'").fetchone():
+                return True
+            before = _fts_vocab(c)
+            c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
+            return before != _fts_vocab(c)
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return True
+    finally:
+        src.close()
+        pathlib.Path(tmp.name).unlink(missing_ok=True)
 
 def search_fts_only(q, limit=10):
     """Pure FTS, no LIKE fallback (for comparison measurements)."""
@@ -393,12 +481,14 @@ def search_fts_only(q, limit=10):
         raise ValueError("query too short to measure FTS")
     if not DB.is_file():
         raise ValueError("FTS table missing, cannot measure")
+    if fts_drift():
+        raise ValueError("FTS table missing or contents differ, cannot measure")
     # One read-only snapshot for the check and the query; measuring must
     # not migrate or rebuild the database it measures.
     c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
     try:
         c.execute("PRAGMA busy_timeout=5000"); c.execute("BEGIN")
-        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or _fts_indexed_ids(c) != {r[0] for r in c.execute("SELECT id FROM memories")}:
+        if _fts_indexed_ids(c) != {r[0] for r in c.execute("SELECT id FROM memories")}:
             raise ValueError("FTS table missing or unindexed rows, cannot measure")
         cur, cur_params = _current()
         match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
@@ -459,6 +549,7 @@ def _search_fts(c, q, limit=10):
 # min_df=1, 64 dimensions. Hybrid (FTS first, similar fills) kept the
 # original 8/8 search test and raised paraphrase cases from 10/16 to 15/16.
 _sim_cache = {}
+_sim_lock = threading.Lock()
 
 def _grams(text):
     t = re.sub(r"\s+", "", (text or "").lower())
@@ -472,6 +563,10 @@ def similar(q, limit=10, threshold=0.05):
         c.close()
 
 def _similar(c, q, limit=10, threshold=0.05):
+    with _sim_lock:
+        return _similar_locked(c, q, limit, threshold)
+
+def _similar_locked(c, q, limit=10, threshold=0.05):
     """Return [(id, section, summary, score)] by TF-IDF+SVD similarity.
     Empty when numpy is unavailable or the query shares no n-grams."""
     try:
@@ -548,27 +643,42 @@ def search(q, limit=10):
     """FTS results first (order unchanged), similar search fills the rest,
     so an FTS hit is not pushed out of the list. Whether that keeps the
     search test green is measured with search_test.tsv, not assumed."""
-    rows = search_fts(q, limit)
-    if len(rows) < limit:
-        seen = {r[0] for r in rows}
-        for r in similar(q, limit):
-            if r[0] not in seen:
-                rows.append(r[:3]); seen.add(r[0])
-            if len(rows) >= limit:
-                break
-    return rows
+    c = _read_conn()
+    try:
+        rows = _search_fts(c, q, limit)
+        if len(rows) < limit:
+            seen = {r[0] for r in rows}
+            for r in _similar(c, q, limit):
+                if r[0] not in seen:
+                    rows.append(r[:3]); seen.add(r[0])
+                if len(rows) >= limit:
+                    break
+        return rows
+    finally:
+        c.close()
 
 def get(i, record_use=False):
-    c = _read_conn()
+    if not record_use:
+        c = _read_conn()
+        try:
+            return c.execute(
+                "SELECT id,section,summary,body,updated FROM memories WHERE id=?",
+                (i,)).fetchone()
+        finally:
+            c.close()
+    c = conn(write=True)
     try:
         row = c.execute(
             "SELECT id,section,summary,body,updated FROM memories WHERE id=?",
             (i,)).fetchone()
+        if row:
+            c.execute("UPDATE memories SET uses=uses+1,last_used=? WHERE id=?",
+                      (datetime.date.today().isoformat(), i))
+        c.commit(); return row
+    except BaseException:
+        c.rollback(); raise
     finally:
         c.close()
-    if row and record_use:
-        touch(i)
-    return row
 
 def show(i):
     c = _read_conn()
@@ -604,17 +714,28 @@ def index(c=None):
 def set_status(i, status, source=None):
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
-    c = conn()
-    cur = c.execute("UPDATE memories SET status=?,"
-                    "source=COALESCE(?,source),updated=? WHERE id=?",
-                    (status, source, _now(), i))
-    c.commit(); return cur.rowcount > 0
+    _check_secret(False, source)
+    c = conn(write=True)
+    try:
+        cur = c.execute("UPDATE memories SET status=?,"
+                        "source=COALESCE(?,source),updated=? WHERE id=?",
+                        (status, source, _now(), i))
+        c.commit(); return cur.rowcount > 0
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
 
 def touch(i):
-    c = conn()
-    c.execute("UPDATE memories SET uses=uses+1,last_used=? WHERE id=?",
-              (datetime.date.today().isoformat(), i))
-    c.commit()
+    c = conn(write=True)
+    try:
+        c.execute("UPDATE memories SET uses=uses+1,last_used=? WHERE id=?",
+                  (datetime.date.today().isoformat(), i))
+        c.commit()
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
 
 def rebuild_fts(c=None):
     """Rebuild the FTS index from the content table. Catches same-id
@@ -622,14 +743,22 @@ def rebuild_fts(c=None):
     this once a day (cheap at personal scale). With a caller connection
     the rebuild joins the caller's transaction (no commit here)."""
     own = c is None
-    c = c or conn()
-    c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
-    if own:
-        c.commit()
+    c = c or conn(write=True)
+    try:
+        c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
+        if own:
+            c.commit()
+    except BaseException:
+        if own:
+            c.rollback()
+        raise
+    finally:
+        if own:
+            c.close()
 
 def reorg(c=None):
     own = c is None
-    c = c or conn(); now = _now()
+    c = c or conn(write=True); now = _now()
     # waiting is a decision pending: a passed deadline is reported, not
     # auto-completed. Only an ended fact (valid_to passed) closes it.
     overdue_waiting = [r[0] for r in c.execute(
@@ -653,14 +782,38 @@ def reorg(c=None):
         print("unknown status (not expired):", unknown)
     if ids:
         print("expired to done:", ids)
-    return c.execute("SELECT status,COUNT(*) FROM memories GROUP BY status").fetchall()
+    counts = c.execute(
+        "SELECT status,COUNT(*) FROM memories GROUP BY status").fetchall()
+    if own:
+        c.close()
+    return counts
 
 def search_logged(q, limit=10):
-    rows = search(q, limit)
+    c = _read_conn()
+    try:
+        rows = _search_fts(c, q, limit)
+        fts_hit = bool(rows)
+        if len(rows) < limit:
+            seen = {r[0] for r in rows}
+            for r in _similar(c, q, limit):
+                if r[0] not in seen:
+                    rows.append(r[:3]); seen.add(r[0])
+                if len(rows) >= limit:
+                    break
+    finally:
+        c.close()
     # A miss means full-text search found nothing, even if similar search
     # filled the list: that is the signal that wording needs absorbing.
-    if not search_fts(q, 1) and not _looks_secret(q):
-        c = conn(); c.execute("INSERT INTO search_misses(q,created) VALUES(?,?)", (q, _now())); c.commit()
+    if not fts_hit and not _looks_secret(q):
+        c = conn(write=True)
+        try:
+            c.execute("INSERT INTO search_misses(q,created) VALUES(?,?)",
+                      (q, _now()))
+            c.commit()
+        except BaseException:
+            c.rollback(); raise
+        finally:
+            c.close()
     return rows
 
 def misses():
@@ -741,7 +894,11 @@ if __name__ == "__main__":
             for r in index():
                 print(f"- [{r[0]}] {r[1]}: {one_line(r[2])}")
         elif cmd == "count":
-            print(_read_conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+            _c = _read_conn()
+            try:
+                print(_c.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+            finally:
+                _c.close()
         elif cmd == "misses":
             for q, n in misses():
                 print(n, q)

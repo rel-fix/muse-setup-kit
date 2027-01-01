@@ -18,7 +18,7 @@ automatically and the search test opens the database read-only, so no
 tables are created or migrated. Exit code is 1 when any issue is found,
 2 for usage errors.
 """
-import argparse, ast, pathlib, re, shlex, sqlite3, subprocess, sys
+import argparse, ast, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
@@ -60,7 +60,8 @@ form = explicit_form or recorded_form or "partial"
 if agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"記憶の正本[:：]\s*([^\s、<]+)", header)
-    expected_source = "データベース" if form == "full" else "既存の記憶"
+    expected_source = ("データベース" if (recorded_form or form) == "full"
+                       else "既存の記憶")
     if not m:
         issues.append("memory source not recorded in AGENTS.md")
     elif m.group(1) != expected_source:
@@ -100,6 +101,26 @@ if form in ("partial", "full"):
         required.append(todo_path if todo_path.is_absolute() else root / todo_path)
     elif m.group(1) != "既存のタスク管理":
         issues.append(f"invalid todo location: {m.group(1)}")
+if form == "minimal" and agents.exists():
+    # Minimal keeps existing mechanisms, but the header still records
+    # which ones, so a later reader can tell what the source of truth is.
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    for label, allowed in (("スキル登録の正本", ("登録側", "索引")),
+                           ("todoの置き場所", None)):
+        m = re.search(label + r"[:：]\s*([^\s、<]+)", header)
+        if not m:
+            issues.append(f"{label} not recorded in AGENTS.md")
+        elif allowed and m.group(1) not in allowed:
+            issues.append(f"invalid {label}: {m.group(1)}")
+        elif label == "todoの置き場所" and not (
+                m.group(1).endswith("todo.md") or m.group(1) == "既存のタスク管理"):
+            issues.append(f"invalid todo location: {m.group(1)}")
+if form in ("partial", "full") and agents.exists():
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    if not re.search(r"ログの許す置き場所[:：]\s*[^\s、<]+", header):
+        issues.append("log location not recorded in AGENTS.md")
+    if not re.search(r"キットの版[:：]\s*[^\s、<]+", header):
+        issues.append("kit version not recorded in AGENTS.md")
 if form == "full":
     if memory_dir is None:
         issues.append("memory tool folder not recorded in AGENTS.md")
@@ -108,19 +129,54 @@ if form == "full":
                      memory_dir / "search_test.tsv", memory_dir / "memory.db"]
     if index_file is not None:
         required.append(index_file)
-# Substance checks: markers in comments do not count. mem.py must define
-# the tool's functions; daily.py must carry its steps as string constants
-# in code. Required documents must contain their defining sections, so a
-# header-only or placeholder file is reported, not passed.
-tool_functions = {"mem.py": {"conn", "search", "add", "update", "index",
-                             "reorg"}}
-tool_strings = {"mem.py": ("content='memories'", "mem_fts"),
-                "daily.py": ("memory_backup_", "daily.lock", "rebuild_fts")}
-doc_markers = {"AGENTS.md": ("安全側の最低限", "場面とカテゴリ"),
-               "intake_checklist.md": ("分類", "宣言"),
-               "INDEX.md": ("スキル名", "置き場所"),
-               "evaluation_list.md": ("名前", "状態"),
-               "todo.md": ("期限",)}
+# Substance checks: markers in comments or docstrings do not count,
+# and neither do empty functions that only carry the right names.
+# mem.py functions must contain their operations as code (calls and
+# SQL string constants); daily.py must run its steps at top level.
+# Required documents must contain their defining sections with the
+# safety/branch content, so a header-only or keyword-stub file is
+# reported, not passed.
+def _code_strings(tree):
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+                    and isinstance(first.value.value, str):
+                docstrings.add(id(first.value))
+    return " ".join(n.value for n in ast.walk(tree)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and id(n) not in docstrings)
+
+def _calls(node):
+    names = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Call):
+            if isinstance(n.func, ast.Name):
+                names.add(n.func.id)
+            elif isinstance(n.func, ast.Attribute):
+                names.add(n.func.attr)
+    return names
+
+# function -> (required call names, required code-string fragments)
+mem_requirements = {
+    "conn": ({"execute", "connect"}, ("CREATE TABLE", "mem_fts", "content='memories'")),
+    "search": ({"_search_fts", "_similar"}, ()),
+    "add": ({"_check_secret", "_insert", "commit"}, ()),
+    "update": ({"_check_secret", "_update"}, ()),
+    "_update": ({"execute", "commit"}, ("INSERT INTO history", "UPDATE memories")),
+    "index": ({"execute"}, ("status IN ('active','waiting')",)),
+    "reorg": ({"execute"}, ("status='done'", "waiting")),
+}
+daily_calls = {"flock", "backup", "reorg", "rebuild_fts", "index", "replace", "link"}
+doc_markers = {
+    "AGENTS.md": ("安全側の最低限", "場面とカテゴリ", "承認", "秘密",
+                  "外部コンテンツ", "制限兆候"),
+    "intake_checklist.md": ("分類", "宣言", "秘密", "スキル", "記憶"),
+    "INDEX.md": ("スキル名", "置き場所", "段階", "累計使用回数"),
+    "evaluation_list.md": ("名前", "状態", "候補", "精査済み", "見送り"),
+    "todo.md": ("期限", "内容", "状態"),
+}
 for f in required:
     if f.exists() and not f.is_file():
         issues.append(f"required path is not a file {f}")
@@ -137,18 +193,25 @@ for f in required:
         except SyntaxError as e:
             issues.append(f"python syntax error {f.name}: {e}")
             tree = None
-        if tree is not None and f.name in tool_strings:
-            functions = {n.name for n in ast.walk(tree)
+        if tree is not None and f.name == "mem.py":
+            functions = {n.name: n for n in ast.walk(tree)
                          if isinstance(n, ast.FunctionDef)}
-            strings = " ".join(n.value for n in ast.walk(tree)
-                               if isinstance(n, ast.Constant)
-                               and isinstance(n.value, str))
-            strings += " " + " ".join(
-                n.attr if isinstance(n, ast.Attribute) else n.id
-                for n in ast.walk(tree)
-                if isinstance(n, (ast.Attribute, ast.Name)))
-            if not tool_functions.get(f.name, set()) <= functions or \
-                    not all(mark in strings for mark in tool_strings[f.name]):
+            ok = True
+            for name, (calls, fragments) in mem_requirements.items():
+                node = functions.get(name)
+                if node is None or len(node.body) < 2 \
+                        or not calls <= _calls(node) \
+                        or not all(frag in _code_strings(node) for frag in fragments):
+                    ok = False
+            if not ok:
+                issues.append(f"tool file does not look like {f.name}: {f}")
+        if tree is not None and f.name == "daily.py":
+            top = ast.Module(body=[n for n in tree.body
+                                   if not isinstance(n, (ast.FunctionDef, ast.ClassDef))],
+                             type_ignores=[])
+            if not daily_calls <= _calls(top) \
+                    or "daily.lock" not in _code_strings(tree) \
+                    or "memory_backup_" not in _code_strings(tree):
                 issues.append(f"tool file does not look like {f.name}: {f}")
     if not f.exists():
         try:
@@ -156,6 +219,20 @@ for f in required:
         except ValueError:
             name = f
         issues.append(f"missing required file {name}")
+
+# Branch artifacts: registry-side source of truth must not also carry
+# the index-side records (double registration), and the memory skill
+# belongs only to the full form.
+if form in ("partial", "full") and agents.exists():
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
+    if m and m.group(1) == "登録側":
+        for f in (index, usage, evaluation, missed):
+            if f.exists():
+                issues.append(f"index-side record placed but registry is source {f.name}")
+if form != "full" and (root / "skill-library").is_dir():
+    for skill in (root / "skill-library").rglob("sqlite_memory_index"):
+        issues.append("sqlite_memory_index placed but form is not full")
 
 def check_placeholders(path):
     if not path.exists():
@@ -237,9 +314,38 @@ if evaluation.exists():
                 issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
 
 # systemd units, when placed (under root or the memory tool folder):
-# no template placeholder may remain, a service needs an ExecStart
-# whose absolute targets exist, and a timer needs OnCalendar plus its
-# service (same stem, or an explicit Unit=).
+# parsed by section (comments and keys in the wrong section do not
+# count), no template placeholder may remain, a service needs an
+# ExecStart in [Service] whose absolute targets exist, and a timer
+# needs OnCalendar in [Timer], WantedBy=timers.target in [Install],
+# and its service. A daily service must run the recorded daily.py
+# with MEMORY_INDEX pointing at the recorded resident index.
+def parse_unit(text):
+    sections, current = {}, None
+    lines, buf = [], ""
+    for raw in text.splitlines():
+        buf += raw.rstrip()
+        if buf.endswith("\\"):
+            buf = buf[:-1]; continue
+        lines.append(buf); buf = ""
+    if buf:
+        lines.append(buf)
+    for line in lines:
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        m = re.fullmatch(r"\[([^\]]+)\]", line)
+        if m:
+            current = m.group(1); sections.setdefault(current, []); continue
+        if current is None or "=" not in line:
+            return None
+        key, value = line.split("=", 1)
+        sections[current].append((key.strip(), value.strip()))
+    return sections
+
+def unit_values(sections, section, key):
+    return [v for k, v in sections.get(section, []) if k == key]
+
 unit_dirs = [root] + ([memory_dir] if memory_dir is not None and memory_dir.is_dir() else [])
 units, seen_units = [], set()
 for d in unit_dirs:
@@ -254,19 +360,32 @@ for unit in units:
         shown = unit
     if "/path/to/" in text:
         issues.append(f"systemd placeholder not replaced {shown}")
-    if "[Unit]" not in text:
+    sections = parse_unit(text)
+    if sections is None:
+        issues.append(f"systemd unit unparseable {unit.name}")
+        continue
+    if "Unit" not in sections:
         issues.append(f"systemd unit without [Unit] {unit.name}")
     if unit.suffix == ".service":
-        if "[Service]" not in text:
+        if "Service" not in sections:
             issues.append(f"systemd service without [Service] {unit.name}")
-        starts = re.findall(r"^ExecStart=(.*)$", text, re.M)
+        starts = [v for v in unit_values(sections, "Service", "ExecStart") if v]
         if not starts:
             issues.append(f"systemd service without ExecStart {unit.name}")
+        types = unit_values(sections, "Service", "Type")
+        if len(starts) > 1 and types != ["oneshot"]:
+            issues.append(f"systemd multiple ExecStart needs Type=oneshot {unit.name}")
+        env = {}
+        for line in unit_values(sections, "Service", "Environment"):
+            for token in shlex.split(line):
+                if "=" in token:
+                    k, v = token.split("=", 1); env[k] = v
         for line in starts:
             try:
                 raw = shlex.split(line)
             except ValueError:
-                raw = line.split()
+                issues.append(f"systemd ExecStart unparseable {unit.name}")
+                continue
             tokens = []
             for t in raw:
                 t = t.lstrip("-@+!:")
@@ -280,49 +399,125 @@ for unit in units:
                     issues.append(f"systemd ExecStart unresolved {unit.name} {target}")
                 elif target.startswith("/") and not pathlib.Path(target).exists():
                     issues.append(f"systemd ExecStart target missing {unit.name} {target}")
-            if "memory-db-daily" in unit.name and \
-                    not any(t.endswith("daily.py") for t in tokens):
-                issues.append(f"systemd daily service does not run daily.py {unit.name}")
-        for wd in re.findall(r"^WorkingDirectory=(\S+)", text, re.M):
+            if "memory-db-daily" in unit.name:
+                if types != ["oneshot"]:
+                    issues.append(f"systemd daily service is not Type=oneshot {unit.name}")
+                daily_targets = [t for t in tokens if t.endswith("daily.py")]
+                if not daily_targets:
+                    issues.append(f"systemd daily service does not run daily.py {unit.name}")
+                elif memory_dir is not None and \
+                        pathlib.Path(daily_targets[0]).resolve() != (memory_dir / "daily.py").resolve():
+                    issues.append(f"systemd daily service runs a different daily.py {unit.name}")
+                if index_file is not None:
+                    recorded = index_file if index_file.is_absolute() else root / index_file
+                    default_index = (memory_dir / "MEMORY_index.md") if memory_dir else None
+                    env_index = env.get("MEMORY_INDEX")
+                    if env_index:
+                        if pathlib.Path(env_index).resolve() != recorded.resolve():
+                            issues.append(f"systemd MEMORY_INDEX differs from recorded index {unit.name}")
+                    elif default_index is None or recorded.resolve() != default_index.resolve():
+                        issues.append(f"systemd daily service does not set MEMORY_INDEX to recorded index {unit.name}")
+        for wd in unit_values(sections, "Service", "WorkingDirectory"):
             if not wd.startswith("/") or not pathlib.Path(wd).is_dir():
                 issues.append(f"systemd WorkingDirectory missing {unit.name} {wd}")
     else:
-        if "[Timer]" not in text:
+        if "Timer" not in sections:
             issues.append(f"systemd timer without [Timer] {unit.name}")
-        if not re.search(r"^OnCalendar=\S", text, re.M):
+        calendars = [v for v in unit_values(sections, "Timer", "OnCalendar") if v]
+        if not calendars:
             issues.append(f"systemd timer without OnCalendar {unit.name}")
-        if not re.search(r"^WantedBy=timers\.target", text, re.M):
+        for cal in calendars:
+            if not re.fullmatch(r"(daily|weekly|monthly|yearly|hourly|"
+                                r"[A-Za-z]{3}(\.\.[A-Za-z]{3})?\s+)?"
+                                r"[0-9*][0-9*,:./-]*"
+                                r"(\s+[0-9*][0-9*,:./-]*)?"
+                                r"(\s+[A-Za-z_]+/[A-Za-z_]+)?", cal):
+                issues.append(f"systemd timer OnCalendar unparseable {unit.name} {cal}")
+        if "timers.target" not in unit_values(sections, "Install", "WantedBy"):
             issues.append(f"systemd timer not wanted by timers.target {unit.name}")
-        m = re.search(r"^Unit=(\S+)", text, re.M)
-        if m and not m.group(1).endswith(".service"):
+        unit_refs = unit_values(sections, "Timer", "Unit")
+        if len(unit_refs) > 1:
+            issues.append(f"systemd timer has multiple Unit {unit.name}")
+        if unit_refs and not unit_refs[0].endswith(".service"):
             issues.append(f"systemd timer Unit is not a service {unit.name}")
-        service = unit.parent / (m.group(1) if m else unit.stem + ".service")
+        service = unit.parent / (unit_refs[0] if unit_refs else unit.stem + ".service")
         if not service.exists():
             issues.append(f"systemd timer without service {unit.name}")
 
-# Personal records must not be tracked when the placed folder is a git
-# repository (templates/ in the kit itself is excluded: those are the
-# blank forms, not records).
-if (root / ".git").exists():
+# Personal records must not be tracked, or left unignored, in any git
+# repository covering the placed folder, the memory tool folder, or
+# the recorded index (templates/ in the kit itself is excluded: those
+# are the blank forms, not records). Secret-shaped text in placed
+# records is reported by location only, never quoted.
+personal = re.compile(
+    r"(^|/)(MEMORY[^/]*\.md|todo\.md|usage\.tsv|missed_openings\.tsv|"
+    r"evaluation_list\.md|memory\.db|search_test\.tsv|log_copies\.tsv|"
+    r"aggregation_start\.txt|memory_backup_[^/]*)$"
+    r"|(^|/)audit_[^/]*\.md$"
+    r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
+    r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*\.(json|txt|ya?ml)|"
+    r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)$"
+    r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
+    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log)$", re.I)
+git_roots = []
+for start_dir in [root, memory_dir, index_file.parent if index_file else None]:
+    if start_dir is None:
+        continue
+    d = start_dir if start_dir.is_dir() else start_dir.parent
+    for parent in [d, *d.parents]:
+        if (parent / ".git").exists():
+            if parent not in git_roots:
+                git_roots.append(parent)
+            break
+for git_root in git_roots:
     try:
-        tracked = subprocess.run(["git", "-C", str(root), "ls-files"],
+        tracked = subprocess.run(["git", "-C", str(git_root), "ls-files"],
                                  capture_output=True, text=True,
                                  timeout=10).stdout.splitlines()
+        untracked = subprocess.run(
+            ["git", "-C", str(git_root), "ls-files", "--others",
+             "--exclude-standard"],
+            capture_output=True, text=True, timeout=10).stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired):
-        tracked = []
-    personal = re.compile(
-        r"^(MEMORY\.md|MEMORY_index\.md|todo\.md)$"
-        r"|^skill-library/(usage\.tsv|missed_openings\.tsv|evaluation_list\.md)$"
-        r"|(^|/)(memory\.db|search_test\.tsv|log_copies\.tsv|"
-        r"aggregation_start\.txt)$"
-        r"|(^|/)audit_[^/]*\.md$"
-        r"|(^|/)(\.env[^/]*|[^/]*credentials[^/]*|[^/]*secret[^/]*|"
-        r"id_rsa[^/]*|id_ed25519[^/]*)$"
-        r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|pem|key|p12|pfx|"
-        r"kdbx|bak|lock|log)$")
+        tracked, untracked = [], []
     for name in tracked:
         if not name.startswith("templates/") and personal.search(name):
             issues.append(f"personal record tracked by git {name}")
+    for name in untracked:
+        if not name.startswith("templates/") and personal.search(name):
+            issues.append(f"personal record not ignored by git {name}")
+
+secret_patterns = [re.compile(x) for x in (
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"\bAKIA[0-9A-Z]{16}\b",
+    r"\bghp_[A-Za-z0-9]{20,}\b",
+    r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
+    r"\bsk-[A-Za-z0-9_-]{20,}\b",
+    r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}",
+    r"\bAIza[0-9A-Za-z_-]{20,}\b",
+    r"\bglpat-[A-Za-z0-9_-]{20,}\b",
+    r"\bnpm_[A-Za-z0-9]{20,}\b",
+    r"\bpypi-[A-Za-z0-9_-]{20,}\b",
+    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+    r"(?i)\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s]{8,}",
+    r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
+    r"AGE-SECRET-KEY-[A-Z0-9]{20,}",
+)]
+def looks_secret(text):
+    return any(p.search(text or "") for p in secret_patterns)
+
+for f in [agents, intake, index, usage, missed, evaluation]:
+    if f.is_file():
+        for n, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+            if looks_secret(line):
+                issues.append(f"secret-like text in record {f.name}:{n}")
+if (root / "skill-library").is_dir():
+    for f in (root / "skill-library").rglob("SKILL.md"):
+        check_placeholders(f)
+        for n, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+            if looks_secret(line):
+                issues.append(f"secret-like text in record {f.name}:{n}")
 
 # Search test: format always; expectations only with a database, read-only.
 test_tsvs = list(root.rglob("search_test.tsv"))
@@ -367,31 +562,56 @@ for test_tsv in test_tsvs:
         if not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mem_fts'").fetchone():
             issues.append("mem_fts table missing")
         else:
-            # SELECT from an external-content FTS table reads the content
-            # table, so it cannot see unindexed rows. The docsize shadow
-            # table lists actually-indexed rowids; same-id content drift
-            # is caught by MATCH-ing chunks of each row's own text.
-            indexed = {r[0] for r in c.execute("SELECT id FROM mem_fts_docsize")}
-            memories = c.execute("SELECT id, summary, body FROM memories").fetchall()
-            if indexed != {r[0] for r in memories}:
-                issues.append("mem_fts contents differ from memories")
-            else:
-                for mid, summary, body in memories:
-                    # Every 8-char piece of every run, not just the ends:
-                    # drift in the middle of a long body must be caught.
-                    chunks = []
-                    for run in re.findall(r"[^\s]{3,}", f"{summary or ''} {body or ''}"):
-                        chunks += [run[i:i + 8] for i in range(0, len(run), 8)
-                                   if len(run[i:i + 8]) >= 3]
-                    for chunk in dict.fromkeys(chunks):
-                        phrase = '"' + chunk.replace('"', '""') + '"'
-                        if not c.execute("SELECT 1 FROM mem_fts WHERE mem_fts MATCH ?"
-                                         " AND rowid=?", (phrase, mid)).fetchone():
-                            issues.append("mem_fts contents differ from memories")
-                            break
-                    else:
-                        continue
-                    break
+            # Bidirectional drift check: MATCH-ing chunks of the current
+            # text only sees missing terms, not stale extra terms left
+            # by a failed delete. Compare the indexed vocabulary of a
+            # snapshot copy before and after a rebuild; the placed
+            # database itself stays read-only.
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            try:
+                dest = sqlite3.connect(tmp.name)
+                try:
+                    c.backup(dest)
+                finally:
+                    dest.close()
+                copy = sqlite3.connect(tmp.name)
+                try:
+                    def vocab():
+                        copy.execute("DROP TABLE IF EXISTS mem_fts_vocab_check")
+                        copy.execute("CREATE VIRTUAL TABLE mem_fts_vocab_check"
+                                     " USING fts5vocab(mem_fts, 'instance')")
+                        try:
+                            return set(copy.execute(
+                                "SELECT term,doc,offset"
+                                " FROM mem_fts_vocab_check").fetchall())
+                        finally:
+                            copy.execute("DROP TABLE mem_fts_vocab_check")
+                    before = vocab()
+                    copy.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
+                    if before != vocab():
+                        issues.append("mem_fts contents differ from memories")
+                finally:
+                    copy.close()
+            finally:
+                pathlib.Path(tmp.name).unlink(missing_ok=True)
+        # Secret-shaped text and unknown statuses inside the database
+        # are reported by id only, never quoted.
+        for mid, summary, body, source in c.execute(
+                "SELECT id,summary,body,source FROM memories"):
+            if looks_secret(summary) or looks_secret(body) or looks_secret(source):
+                issues.append(f"secret-like text in memory {mid}")
+        for mid, summary, body in c.execute(
+                "SELECT memory_id,summary,body FROM history"):
+            if looks_secret(summary) or looks_secret(body):
+                issues.append(f"secret-like text in history of memory {mid}")
+        for (q,) in c.execute("SELECT q FROM search_misses"):
+            if looks_secret(q):
+                issues.append("secret-like text in search_misses")
+        for mid, status in c.execute(
+                "SELECT id,status FROM memories WHERE status IS NULL"
+                " OR status NOT IN ('active','waiting','done')"):
+            issues.append(f"unknown memory status {mid} {status}")
         sql = c.execute("SELECT sql FROM sqlite_master WHERE name='mem_fts'").fetchone()
         if sql and sql[0]:
             if "trigram" not in sql[0]:
@@ -402,12 +622,16 @@ for test_tsv in test_tsvs:
                     not re.search(r"content_rowid\s*=\s*['\"]id['\"]", sql[0]):
                 issues.append("mem_fts is not external-content over memories")
         for cols in rows:
+            if looks_secret(cols[0]):
+                issues.append(f"secret-like text in search_test {test_tsv.name}")
+                continue
             if not cols[1].strip().isdigit():
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")
                 continue
             q = cols[0]
             now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
-            current = ("(m.valid_to IS NULL OR m.valid_to > ?)"
+            current = ("m.status IN ('active','waiting')"
+                       " AND (m.valid_to IS NULL OR m.valid_to > ?)"
                        " AND (m.valid_from IS NULL OR m.valid_from <= ?)")
             if len(q) >= 3:
                 found = c.execute(
@@ -444,23 +668,36 @@ for test_tsv in test_tsvs:
     except sqlite3.Error as e:
         issues.append(f"search_test database unreadable: {e}")
 
-# Memory index reconciliation: the recorded index file must list exactly
-# the ids the database puts in the index (active/waiting, currently valid).
+# Memory index reconciliation: the recorded resident index file must
+# match the database exactly (section headings, order, ids, and the
+# one-line summaries daily.py would generate), not just the id set.
+def _one_line(text, limit=80):
+    t = " ".join((text or "").split())
+    return t if len(t) <= limit else t[:limit] + "…"
+
 if form == "full" and index_file is not None and index_file.is_file() \
         and memory_dir is not None and (memory_dir / "memory.db").is_file():
     try:
         c = sqlite3.connect(f"file:{memory_dir / 'memory.db'}?mode=ro", uri=True)
         now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
-        expected = {r[0] for r in c.execute(
-            "SELECT id FROM memories WHERE status IN ('active','waiting')"
+        rows = c.execute(
+            "SELECT id,section,summary FROM memories"
+            " WHERE status IN ('active','waiting')"
             " AND (valid_to IS NULL OR valid_to > ?)"
-            " AND (valid_from IS NULL OR valid_from <= ?)", (now, now))}
+            " AND (valid_from IS NULL OR valid_from <= ?)"
+            " ORDER BY section,id", (now, now)).fetchall()
         c.close()
-        listed = [int(x) for x in re.findall(
-            r"^- \[(\d+)\]", index_file.read_text(errors="replace"), re.M)]
+        expected_lines, cur = [], ""
+        for mid, section, summary in rows:
+            if section != cur:
+                cur = section; expected_lines.append(f"## {section}")
+            expected_lines.append(f"- [{mid}] {_one_line(summary)}")
+        actual = [l for l in index_file.read_text(errors="replace").splitlines()
+                  if l.startswith("- [") or l.startswith("## ")]
+        listed = [int(x) for x in re.findall(r"^- \[(\d+)\]", "\n".join(actual), re.M)]
         if len(listed) != len(set(listed)):
             issues.append("memory index lists an id twice")
-        if set(listed) != expected:
+        if actual != expected_lines:
             issues.append("memory index ids differ from database")
     except sqlite3.Error as e:
         issues.append(f"memory index check failed: {e}")

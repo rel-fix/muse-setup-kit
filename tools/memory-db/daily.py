@@ -6,9 +6,11 @@ connection (including schema migration), reorg and index generation,
 so the daily path cannot drift from the tool. The backup uses the
 SQLite backup API, which stays consistent during writes and in WAL
 mode, and is verified readable before anything else changes. A
-database newer than the tool stops before anything is touched. A lock
-file next to the database keeps two daily runs from overlapping; a
-leftover lock is reported, never silently removed. Reorg, FTS rebuild
+database newer than the tool stops before anything is touched. An
+exclusive flock on a lock file next to the database keeps two daily
+runs from overlapping; the file itself may remain, but only a held
+lock blocks a run, so a crashed run does not wedge the next day.
+Reorg, FTS rebuild
 and index-row generation run in one write transaction on one
 connection, so a concurrent writer cannot slip between them. Backups
 are written under a temporary name and linked into place only when
@@ -18,7 +20,7 @@ as a generation.
 Paths: database is $MEMORY_DB or memory.db next to this script.
 Index output is $MEMORY_INDEX or MEMORY_index.md next to this script.
 """
-import sqlite3, pathlib, datetime, os, sys, shutil, re
+import sqlite3, pathlib, datetime, os, sys, shutil, re, fcntl
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import mem as mem_tool
 
@@ -35,14 +37,16 @@ if not index_path.parent.is_dir():
     sys.exit(1)
 
 lock = db.with_name(db.name + ".daily.lock")
+lock_fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
 try:
-    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-except FileExistsError:
-    print(f"daily already running or lock left over: {lock} "
-          "(check no daily is running, then remove it by hand)", file=sys.stderr)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    print(f"daily already running: {lock}", file=sys.stderr)
+    os.close(lock_fd)
     sys.exit(1)
-os.write(fd, f"{os.getpid()} {datetime.datetime.now().isoformat()}\n".encode())
-os.close(fd)
+os.ftruncate(lock_fd, 0)
+os.write(lock_fd, f"{os.getpid()} {datetime.datetime.now().isoformat()}\n".encode())
+# lock_fd stays open (and locked) until the finally below.
 try:
     # Version check before backup pruning or any other change.
     probe = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
@@ -74,6 +78,11 @@ try:
     check = sqlite3.connect(f"file:{backup_tmp}?mode=ro", uri=True)
     try:
         check.execute("SELECT count(*) FROM memories").fetchone()
+        if check.execute("PRAGMA user_version").fetchone()[0] > mem_tool.SCHEMA_VERSION:
+            print("backup schema is newer than this tool, stopping",
+                  file=sys.stderr)
+            backup_tmp.unlink(missing_ok=True)
+            sys.exit(1)
         if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             print(f"backup failed integrity check, stopping: {backup_tmp}",
                   file=sys.stderr)
@@ -89,11 +98,16 @@ try:
         os.fsync(f.fileno())
     os.link(backup_tmp, backup_path)  # exclusive: never overwrite a backup
     backup_tmp.unlink()
+    dir_fd = os.open(db.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
-    c = mem_tool.conn()  # migrates old schemas in place
-    # One write transaction for reorg + rebuild + index rows: a writer
-    # cannot commit between the expiry pass and the index snapshot.
-    c.execute("BEGIN IMMEDIATE")
+    # One write transaction for migration + reorg + rebuild + index
+    # rows: a writer cannot commit between the expiry pass and the
+    # index snapshot.
+    c = mem_tool.conn(write=True)
     try:
         counts = mem_tool.reorg(c)
         mem_tool.rebuild_fts(c)  # same-id drift the id check cannot see
@@ -150,4 +164,4 @@ try:
         old.unlink()
     print("done", counts)
 finally:
-    lock.unlink(missing_ok=True)
+    os.close(lock_fd)  # releases the flock; the lock file may remain

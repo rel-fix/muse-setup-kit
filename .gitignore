@@ -1,42 +1,55 @@
 # Personal data from running the kit in a cloned folder. Never commit it:
-# the memory database and its backups, the generated index, the resident
-# index file, and personal records (usage, missed openings, evaluation
-# list, search test). Remove a line only when sharing is intended.
+# the memory database and its backups, the generated/resident index,
+# and personal records (usage, missed openings, evaluation list,
+# search test, todo, audit reports, log-copy ledger). Remove a line
+# only when sharing is intended.
 memory.db
 memory_backup_*.db
 MEMORY_index.md
 MEMORY.md
+MEMORY.md.*.bak
 usage.tsv
 missed_openings.tsv
 evaluation_list.md
 search_test.tsv
-__pycache__/
-*.bak
-audit_*.md
-*.daily.lock
 log_copies.tsv
 aggregation_start.txt
-MEMORY.md.*.bak
+audit_*.md
+/todo.md
+__pycache__/
+*.bak
+*.daily.lock
 *.db
 *.db-wal
 *.db-shm
 *.db-journal
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 *.tmp
 *.lock
 *.log
-/todo.md
 # Secrets never belong in the placed folder's repository.
 .env
 .env.*
+.envrc
+.netrc
+.npmrc
+.pypirc
 *.pem
 *.key
 *.p12
 *.pfx
 *.kdbx
+*.keystore
+*.jks
+*.ovpn
 id_rsa*
 id_ed25519*
 *credentials*
 *secret*
+*private_key*
+*private-key*
+auth.json
 .ssh/
