@@ -36,7 +36,7 @@ license: MIT
 
 ### 3. 統合する
 
-探索結果を1つの説明に統合する。重なる記述はまとめ、矛盾はコードで確かめて解消する。説明の型と文体は references/explainer-prompt.md に従う。
+探索結果を1つの説明に統合する。説明を別の担当へ委任する場合は references/explainer-prompt.md の安全側の最低限を含めたまま渡す。重なる記述はまとめ、矛盾はコードで確かめて解消する。説明の型と文体は references/explainer-prompt.md に従う。
 
 ### 説明の構成
 

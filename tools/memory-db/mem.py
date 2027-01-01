@@ -38,7 +38,7 @@ UTC and must not be mixed in, or closed facts linger for the UTC offset.
 
 The database lives next to this script as memory.db, or at $MEMORY_DB.
 """
-import sqlite3, sys, pathlib, os, datetime, re, math
+import sqlite3, sys, pathlib, os, datetime, re, math, hashlib
 from collections import Counter
 
 DB = pathlib.Path(os.environ.get("MEMORY_DB", pathlib.Path(__file__).parent / "memory.db"))
@@ -58,6 +58,27 @@ HISTORY_COLUMNS = {
     "body": "TEXT", "changed": "TEXT",
     "valid_from": "TEXT", "valid_to": "TEXT", "recorded_at": "TEXT",
 }
+
+# Secret entrance guard: high-confidence credential shapes must not enter
+# the memory store (body, summary, source, or a recorded search miss),
+# where history and backups would keep copies. A memory *about* secret
+# handling that only contains a non-secret example can pass allow_secret.
+_SECRET_PATTERNS = [re.compile(x) for x in (
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"\bAKIA[0-9A-Z]{16}\b",
+    r"\bghp_[A-Za-z0-9]{20,}\b",
+    r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
+    r"\bsk-[A-Za-z0-9_-]{20,}\b",
+    r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}",
+)]
+def _looks_secret(text):
+    return any(p.search(text or "") for p in _SECRET_PATTERNS)
+def _check_secret(allow_secret, *texts):
+    if not allow_secret and any(_looks_secret(t) for t in texts):
+        raise ValueError("secret-like text must not be recorded in memory "
+                         "(use a secret store; --allow-secret is only for "
+                         "non-secret examples)")
 
 def _ensure_columns(c, table, columns):
     existing = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
@@ -80,17 +101,23 @@ def _read_conn():
         try:
             c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
             c.execute("PRAGMA busy_timeout=5000")
+            # One snapshot for the checks and the caller's queries, so a
+            # concurrent writer cannot change the data between the
+            # indexed-id check and the search itself.
+            c.execute("BEGIN")
             tables = {r[0] for r in c.execute(
                 "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
             cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
+            hcols = {r[1] for r in c.execute("PRAGMA table_info(history)")}
             if (c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
                     and {"memories", "history", "search_misses", "relations",
                          "mem_fts"} <= tables
                     and set(COLUMNS) <= cols
+                    and set(HISTORY_COLUMNS) <= hcols
                     and _fts_indexed_ids(c) == {r[0] for r in c.execute(
                         "SELECT id FROM memories")}):
                 return c
-            c.close()
+            c.rollback(); c.close()
         except sqlite3.Error:
             pass
     return conn()
@@ -142,6 +169,25 @@ def conn():
               " valid_from=COALESCE(valid_from,(SELECT created FROM memories WHERE memories.id=history.memory_id)),"
               " valid_to=COALESCE(valid_to, changed)"
               " WHERE section IS NULL OR recorded_at IS NULL OR valid_from IS NULL OR valid_to IS NULL")
+    # Multiple legacy versions of one memory form a chain: version N was
+    # believed from the previous replacement (or creation) until its own
+    # replacement. Backfilling every version from creation would make
+    # asof before the first replacement return all versions at once.
+    # Legacy rows are the ones without a summary (update() always writes
+    # one); recomputing is idempotent and only writes when a value moves.
+    legacy = c.execute(
+        "SELECT h.rowid,h.memory_id,h.changed,h.recorded_at,h.valid_from,"
+        "h.valid_to,m.created FROM history h"
+        " LEFT JOIN memories m ON m.id=h.memory_id"
+        " WHERE h.summary IS NULL AND h.changed IS NOT NULL"
+        " ORDER BY h.memory_id,h.changed,h.rowid").fetchall()
+    prev_by_memory = {}
+    for rowid, mid, changed, rec, vf, vt, created in legacy:
+        start = prev_by_memory.get(mid, created or changed)
+        if (rec, vf, vt) != (start, start, changed):
+            c.execute("UPDATE history SET recorded_at=?,valid_from=?,valid_to=?"
+                      " WHERE rowid=?", (start, start, changed, rowid))
+        prev_by_memory[mid] = changed
     # A current version replaced at history.changed was recorded then,
     # not at creation (legacy rows backfill recorded_at from created,
     # which would make asof return both versions for earlier times).
@@ -193,7 +239,9 @@ def _norm_dt(v):
     return d.isoformat(timespec="seconds")
 
 def add(section, summary, body, deadline=None, source=None,
-        valid_from=None, recorded_at=None, status="active"):
+        valid_from=None, recorded_at=None, status="active",
+        allow_secret=False):
+    _check_secret(allow_secret, section, summary, body, source)
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
     deadline, valid_from, recorded_at = (_norm_dt(deadline), _norm_dt(valid_from),
@@ -203,12 +251,13 @@ def add(section, summary, body, deadline=None, source=None,
                      valid_from, recorded_at, status)
     c.commit(); return new_id
 
-def update(i, summary, body, valid_from=None):
+def update(i, summary, body, valid_from=None, allow_secret=False):
     """Replace a fact's text. The previous version is closed into history
     (valid_to = now), so `asof` before now still returns what was believed.
     A fact already closed (valid_to in the past) is not revived by update:
     add a new fact instead, or supersede a still-current one. A future
     valid_to (scheduled close) is kept as is."""
+    _check_secret(allow_secret, summary, body)
     valid_from = _norm_dt(valid_from)
     c = conn()
     old = c.execute("SELECT section,summary,body,valid_from,recorded_at,valid_to"
@@ -239,10 +288,12 @@ def close(i, valid_to=None):
                     (end, end, now, now, i, end))
     c.commit(); return cur.rowcount > 0
 
-def supersede(old_id, section, summary, body, valid_from=None):
+def supersede(old_id, section, summary, body, valid_from=None,
+              allow_secret=False):
     """Close an old fact and add its replacement, linked as 'supersedes'.
     The old fact must exist and still be current: a missing or already
     closed old_id raises ValueError and creates nothing."""
+    _check_secret(allow_secret, section, summary, body)
     valid_from = _norm_dt(valid_from)
     c = conn()
     old = c.execute("SELECT valid_to FROM memories WHERE id=?",
@@ -306,6 +357,12 @@ def asof(t, q=None):
         t += "T23:59:59"
     t = _norm_dt(t)
     c = _read_conn()
+    try:
+        return _asof(c, t, q)
+    finally:
+        c.close()
+
+def _asof(c, t, q=None):
     rows = c.execute(
         "SELECT id,section,summary,body,valid_from,valid_to,recorded_at FROM memories"
         " WHERE recorded_at<=? AND (valid_from IS NULL OR valid_from<=?)"
@@ -336,25 +393,41 @@ def search_fts_only(q, limit=10):
         raise ValueError("query too short to measure FTS")
     if not DB.is_file():
         raise ValueError("FTS table missing, cannot measure")
-    _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    # One read-only snapshot for the check and the query; measuring must
+    # not migrate or rebuild the database it measures.
+    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
     try:
-        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or _fts_indexed_ids(_raw) != {r[0] for r in _raw.execute("SELECT id FROM memories")}:
+        c.execute("PRAGMA busy_timeout=5000"); c.execute("BEGIN")
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or _fts_indexed_ids(c) != {r[0] for r in c.execute("SELECT id FROM memories")}:
             raise ValueError("FTS table missing or unindexed rows, cannot measure")
+        cur, cur_params = _current()
+        match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
+        return c.execute(
+            "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
+            f" WHERE mem_fts MATCH ? AND {cur} ORDER BY rank LIMIT ?",
+            (match, *cur_params, limit)).fetchall()
+    except sqlite3.Error as e:
+        raise ValueError(f"FTS measurement failed: {e}")
     finally:
-        _raw.close()
-    c = _read_conn(); cur, cur_params = _current()
-    match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
-    return c.execute(
-        "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
-        f" WHERE mem_fts MATCH ? AND {cur} ORDER BY rank LIMIT ?",
-        (match, *cur_params, limit)).fetchall()
+        c.rollback(); c.close()
 
 def relations_list():
-    return _read_conn().execute("SELECT a,b,kind FROM relations ORDER BY a,b").fetchall()
+    c = _read_conn()
+    try:
+        return c.execute("SELECT a,b,kind FROM relations ORDER BY a,b").fetchall()
+    finally:
+        c.close()
 
 def search_fts(q, limit=10):
     """Full-text search over current facts only (closed facts excluded)."""
-    c = _read_conn(); rows = []
+    c = _read_conn()
+    try:
+        return _search_fts(c, q, limit)
+    finally:
+        c.close()
+
+def _search_fts(c, q, limit=10):
+    rows = []
     cur, cur_params = _current()
     if len(q) >= 3:
         try:
@@ -392,15 +465,24 @@ def _grams(text):
     return [t[i:i + n] for n in (2, 3) for i in range(len(t) - n + 1)]
 
 def similar(q, limit=10, threshold=0.05):
+    c = _read_conn()
+    try:
+        return _similar(c, q, limit, threshold)
+    finally:
+        c.close()
+
+def _similar(c, q, limit=10, threshold=0.05):
     """Return [(id, section, summary, score)] by TF-IDF+SVD similarity.
     Empty when numpy is unavailable or the query shares no n-grams."""
     try:
         import numpy as np
     except ImportError:
         return []
-    c = _read_conn()
-    stamp = c.execute("SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MAX(updated),'')"
-                      " FROM memories").fetchone() + (_now()[:16],)
+    # Hash the indexed text: a same-length edit inside the same second
+    # must not reuse a stale cache (count/max-id/max-updated would match).
+    stamp = hashlib.sha256(repr(c.execute(
+        "SELECT id,summary,body,valid_from,valid_to FROM memories"
+        " ORDER BY id").fetchall()).encode()).hexdigest() + _now()[:16]
     if _sim_cache.get("stamp") != stamp or _sim_cache.get("db") != str(DB):
         cur, cur_params = _current()
         docs = c.execute(
@@ -477,16 +559,25 @@ def search(q, limit=10):
     return rows
 
 def get(i, record_use=False):
-    row = _read_conn().execute(
-        "SELECT id,section,summary,body,updated FROM memories WHERE id=?", (i,)).fetchone()
+    c = _read_conn()
+    try:
+        row = c.execute(
+            "SELECT id,section,summary,body,updated FROM memories WHERE id=?",
+            (i,)).fetchone()
+    finally:
+        c.close()
     if row and record_use:
         touch(i)
     return row
 
 def show(i):
-    return _read_conn().execute(
-        "SELECT id,section,summary,body,valid_from,valid_to,recorded_at,status,deadline"
-        " FROM memories WHERE id=?", (i,)).fetchone()
+    c = _read_conn()
+    try:
+        return c.execute(
+            "SELECT id,section,summary,body,valid_from,valid_to,recorded_at,"
+            "status,deadline FROM memories WHERE id=?", (i,)).fetchone()
+    finally:
+        c.close()
 
 def one_line(text, limit=80):
     """One-line display form for index/search listings: newlines become
@@ -496,12 +587,19 @@ def one_line(text, limit=80):
     t = " ".join((text or "").split())
     return t if len(t) <= limit else t[:limit] + "…"
 
-def index():
-    return _read_conn().execute(
-        "SELECT id,section,summary FROM memories"
-        " WHERE status IN ('active','waiting') AND (valid_to IS NULL OR valid_to > ?)"
-        " AND (valid_from IS NULL OR valid_from <= ?)"
-        " ORDER BY section,id", (_now(), _now())).fetchall()
+def index(c=None):
+    own = c is None
+    c = c or _read_conn()
+    try:
+        return c.execute(
+            "SELECT id,section,summary FROM memories"
+            " WHERE status IN ('active','waiting')"
+            " AND (valid_to IS NULL OR valid_to > ?)"
+            " AND (valid_from IS NULL OR valid_from <= ?)"
+            " ORDER BY section,id", (_now(), _now())).fetchall()
+    finally:
+        if own:
+            c.close()
 
 def set_status(i, status, source=None):
     if status not in ("active", "waiting", "done"):
@@ -518,16 +616,20 @@ def touch(i):
               (datetime.date.today().isoformat(), i))
     c.commit()
 
-def rebuild_fts():
+def rebuild_fts(c=None):
     """Rebuild the FTS index from the content table. Catches same-id
     content drift that the indexed-id check cannot see; daily.py runs
-    this once a day (cheap at personal scale)."""
-    c = conn()
+    this once a day (cheap at personal scale). With a caller connection
+    the rebuild joins the caller's transaction (no commit here)."""
+    own = c is None
+    c = c or conn()
     c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
-    c.commit()
+    if own:
+        c.commit()
 
-def reorg():
-    c = conn(); now = _now()
+def reorg(c=None):
+    own = c is None
+    c = c or conn(); now = _now()
     # waiting is a decision pending: a passed deadline is reported, not
     # auto-completed. Only an ended fact (valid_to passed) closes it.
     overdue_waiting = [r[0] for r in c.execute(
@@ -544,7 +646,8 @@ def reorg():
         (datetime.date.today().isoformat(), now))]
     for i in ids:
         c.execute("UPDATE memories SET status='done',updated=? WHERE id=?", (now, i))
-    c.commit()
+    if own:
+        c.commit()
     unknown = c.execute("SELECT id,status FROM memories WHERE status IS NULL OR status NOT IN ('active','waiting','done')").fetchall()
     if unknown:
         print("unknown status (not expired):", unknown)
@@ -556,13 +659,18 @@ def search_logged(q, limit=10):
     rows = search(q, limit)
     # A miss means full-text search found nothing, even if similar search
     # filled the list: that is the signal that wording needs absorbing.
-    if not search_fts(q, 1):
+    if not search_fts(q, 1) and not _looks_secret(q):
         c = conn(); c.execute("INSERT INTO search_misses(q,created) VALUES(?,?)", (q, _now())); c.commit()
     return rows
 
 def misses():
-    return _read_conn().execute(
-        "SELECT q,COUNT(*) FROM search_misses GROUP BY q ORDER BY 2 DESC").fetchall()
+    c = _read_conn()
+    try:
+        return c.execute(
+            "SELECT q,COUNT(*) FROM search_misses GROUP BY q"
+            " ORDER BY 2 DESC").fetchall()
+    finally:
+        c.close()
 
 if __name__ == "__main__":
     # Exit codes: 0 ok, 1 not found / bad value, 2 usage error.
@@ -590,6 +698,8 @@ if __name__ == "__main__":
                 print("not found", file=sys.stderr); sys.exit(1)
         elif cmd == "add":
             args, opts = sys.argv[2:], {}
+            if "--allow-secret" in args:
+                opts["allow_secret"] = True; args.remove("--allow-secret")
             for flag in ("--status", "--source"):
                 if flag in args:
                     j = args.index(flag); opts[flag[2:]] = args[j + 1]; del args[j:j + 2]
@@ -602,12 +712,16 @@ if __name__ == "__main__":
             else:
                 print("not found", file=sys.stderr); sys.exit(1)
         elif cmd == "update":
-            if update(int(sys.argv[2]), sys.argv[3], sys.argv[4]):
+            args = [a for a in sys.argv[2:] if a != "--allow-secret"]
+            if update(int(args[0]), args[1], args[2],
+                      allow_secret="--allow-secret" in sys.argv[2:]):
                 print("updated")
             else:
                 print("not found or closed", file=sys.stderr); sys.exit(1)
         elif cmd == "supersede":
-            print(supersede(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]))
+            args = [a for a in sys.argv[2:] if a != "--allow-secret"]
+            print(supersede(int(args[0]), args[1], args[2], args[3],
+                            allow_secret="--allow-secret" in sys.argv[2:]))
         elif cmd == "relate":
             relate(int(sys.argv[2]), int(sys.argv[3]),
                    sys.argv[4] if len(sys.argv) > 4 else "supersedes")
@@ -637,5 +751,5 @@ if __name__ == "__main__":
             print(__doc__, file=sys.stderr); sys.exit(2)
     except IndexError:
         print("error: missing argument", file=sys.stderr); sys.exit(2)
-    except (ValueError, RuntimeError) as e:
+    except (ValueError, RuntimeError, sqlite3.Error) as e:
         print(f"error: {e}", file=sys.stderr); sys.exit(1)

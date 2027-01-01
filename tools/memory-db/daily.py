@@ -8,7 +8,12 @@ SQLite backup API, which stays consistent during writes and in WAL
 mode, and is verified readable before anything else changes. A
 database newer than the tool stops before anything is touched. A lock
 file next to the database keeps two daily runs from overlapping; a
-leftover lock is reported, never silently removed.
+leftover lock is reported, never silently removed. Reorg, FTS rebuild
+and index-row generation run in one write transaction on one
+connection, so a concurrent writer cannot slip between them. Backups
+are written under a temporary name and linked into place only when
+complete, so a crash never leaves a partial file that pruning counts
+as a generation.
 
 Paths: database is $MEMORY_DB or memory.db next to this script.
 Index output is $MEMORY_INDEX or MEMORY_index.md next to this script.
@@ -54,30 +59,50 @@ try:
     # rerun or a hand-placed file is never overwritten.
     stamp = f"{datetime.datetime.now():%Y%m%d%H%M%S%f}-{os.getpid()}"
     backup_path = db.with_name(f"memory_backup_{stamp}.db")
+    backup_tmp = db.with_name(f".memory_backup_{stamp}.tmp")
     raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     raw.execute("PRAGMA busy_timeout=5000")
-    os.close(os.open(backup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-    dest = sqlite3.connect(f"file:{backup_path}?mode=rw", uri=True)
+    os.close(os.open(backup_tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    dest = sqlite3.connect(f"file:{backup_tmp}?mode=rw", uri=True)
     try:
         raw.backup(dest)
     except BaseException:
         dest.close(); raw.close()
-        backup_path.unlink(missing_ok=True)  # do not keep a partial backup
+        backup_tmp.unlink(missing_ok=True)  # do not keep a partial backup
         raise
     dest.close(); raw.close()
-    check = sqlite3.connect(f"file:{backup_path}?mode=ro", uri=True)
+    check = sqlite3.connect(f"file:{backup_tmp}?mode=ro", uri=True)
     try:
         check.execute("SELECT count(*) FROM memories").fetchone()
+        if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            print(f"backup failed integrity check, stopping: {backup_tmp}",
+                  file=sys.stderr)
+            backup_tmp.unlink(missing_ok=True)
+            sys.exit(1)
     except sqlite3.Error as e:
-        print(f"backup is not readable, stopping: {backup_path}: {e}", file=sys.stderr)
+        print(f"backup is not readable, stopping: {backup_tmp}: {e}", file=sys.stderr)
+        backup_tmp.unlink(missing_ok=True)
         sys.exit(1)
     finally:
         check.close()
+    with open(backup_tmp, "rb") as f:
+        os.fsync(f.fileno())
+    os.link(backup_tmp, backup_path)  # exclusive: never overwrite a backup
+    backup_tmp.unlink()
 
     c = mem_tool.conn()  # migrates old schemas in place
-    counts = mem_tool.reorg()
-    mem_tool.rebuild_fts()  # same-id content drift the id check cannot see
-    rows = mem_tool.index()
+    # One write transaction for reorg + rebuild + index rows: a writer
+    # cannot commit between the expiry pass and the index snapshot.
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        counts = mem_tool.reorg(c)
+        mem_tool.rebuild_fts(c)  # same-id drift the id check cannot see
+        rows = mem_tool.index(c)
+        c.commit()
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
     lines = ["# MEMORY.md", "",
              "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
              f"本文は `python3 {base / 'mem.py'} get <id>` で読む。", ""]
@@ -92,18 +117,29 @@ try:
     tmp = index_path.with_name(f".{index_path.name}.{stamp}.tmp")
     with open(tmp, "x", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+        f.flush(); os.fsync(f.fileno())
     try:
         if index_path.is_file():
             # Copy, do not move: the index stays present until the atomic
-            # replace below, so there is no window without an index.
+            # replace below, so there is no window without an index. The
+            # copy is linked into place only when complete.
             bak = index_path.with_name(f"{index_path.name}.{stamp}.bak")
-            with open(index_path, "rb") as src, open(bak, "xb") as dst:
+            bak_tmp = index_path.with_name(f".{index_path.name}.{stamp}.bak.tmp")
+            with open(index_path, "rb") as src, open(bak_tmp, "xb") as dst:
                 shutil.copyfileobj(src, dst)
-            own = [p for p in index_path.parent.glob(index_path.name + ".*.bak")
-                   if re.fullmatch(re.escape(index_path.name) + r"\.\d{20}-\d+\.bak", p.name)]
-            for old in sorted(own)[:-7]:
-                old.unlink()
+                dst.flush(); os.fsync(dst.fileno())
+            os.link(bak_tmp, bak); bak_tmp.unlink()
         tmp.replace(index_path)  # atomic: a stop mid-write keeps the old index
+        dir_fd = os.open(index_path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        # Prune index backups only after the replace succeeded.
+        own = [p for p in index_path.parent.glob(index_path.name + ".*.bak")
+               if re.fullmatch(re.escape(index_path.name) + r"\.\d{20}-\d+\.bak", p.name)]
+        for old in sorted(own)[:-7]:
+            old.unlink()
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

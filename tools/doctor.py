@@ -7,12 +7,18 @@ The introduction form recorded in AGENTS.md is the default; an explicit
 --form that differs is reported as an issue and noted as an override.
 For the full form, the memory tool folder recorded in AGENTS.md
 (記憶ツールの置き場所) must hold mem.py, daily.py, search_test.tsv and
-memory.db. Checks are mechanical only and read-only: nothing is fixed
+memory.db, and the recorded memory index (記憶目次の置き場所) must list
+exactly the memories the database would put in the index. A tool file
+that only mentions the right words in comments is reported: mem.py must
+define the tool's functions and daily.py must contain its backup, lock
+and rebuild steps as code. Personal records tracked by git in the
+placed folder are reported. Checks are mechanical only and read-only:
+nothing is fixed
 automatically and the search test opens the database read-only, so no
 tables are created or migrated. Exit code is 1 when any issue is found,
 2 for usage errors.
 """
-import argparse, pathlib, re, sqlite3, sys
+import argparse, ast, pathlib, re, shlex, sqlite3, subprocess, sys
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
@@ -33,7 +39,7 @@ missed = root / "skill-library" / "missed_openings.tsv"
 evaluation = root / "skill-library" / "evaluation_list.md"
 
 form_names = {"最小": "minimal", "部分": "partial", "フル": "full", "完成形": "partial", "記憶DB移行形": "full"}
-recorded_form = memory_dir = None
+recorded_form = memory_dir = index_file = None
 if agents.exists():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
     m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
@@ -44,6 +50,11 @@ if agents.exists():
         memory_dir = pathlib.Path(m.group(1))
         if not memory_dir.is_absolute():
             memory_dir = root / memory_dir
+    m = re.search(r"記憶目次の置き場所[:：]\s*([^\s、<]+)", text)
+    if m:
+        index_file = pathlib.Path(m.group(1))
+        if not index_file.is_absolute():
+            index_file = root / index_file
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
 if agents.exists():
@@ -56,6 +67,10 @@ if agents.exists():
         issues.append(f"memory source {m.group(1)} does not match form {form}")
     if form != "full" and memory_dir is not None:
         issues.append("memory tool folder recorded but form is not full")
+    if form != "full" and index_file is not None:
+        issues.append("memory index recorded but form is not full")
+    if form == "full" and index_file is None:
+        issues.append("memory index location not recorded in AGENTS.md")
 if recorded_form is None and agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
@@ -91,22 +106,50 @@ if form == "full":
     else:
         required += [memory_dir / "mem.py", memory_dir / "daily.py",
                      memory_dir / "search_test.tsv", memory_dir / "memory.db"]
-tool_markers = {"mem.py": ("SCHEMA_VERSION", "mem_fts"),
-                "daily.py": ("memory_backup_", "daily.lock")}
+    if index_file is not None:
+        required.append(index_file)
+# Substance checks: markers in comments do not count. mem.py must define
+# the tool's functions; daily.py must carry its steps as string constants
+# in code. Required documents must contain their defining sections, so a
+# header-only or placeholder file is reported, not passed.
+tool_functions = {"mem.py": {"conn", "search", "add", "update", "index",
+                             "reorg"}}
+tool_strings = {"mem.py": ("content='memories'", "mem_fts"),
+                "daily.py": ("memory_backup_", "daily.lock", "rebuild_fts")}
+doc_markers = {"AGENTS.md": ("安全側の最低限", "場面とカテゴリ"),
+               "intake_checklist.md": ("分類", "宣言"),
+               "INDEX.md": ("スキル名", "置き場所"),
+               "evaluation_list.md": ("名前", "状態"),
+               "todo.md": ("期限",)}
 for f in required:
     if f.exists() and not f.is_file():
         issues.append(f"required path is not a file {f}")
     if f.is_file() and f.stat().st_size == 0:
         issues.append(f"required file is empty {f.name}")
-    if f.name in tool_markers and f.is_file():
+    if f.is_file() and f.name in doc_markers:
         body = f.read_text(errors="replace")
-        if not all(mark in body for mark in tool_markers[f.name]):
-            issues.append(f"tool file does not look like {f.name}: {f}")
+        if not all(mark in body for mark in doc_markers[f.name]):
+            issues.append(f"required document lacks its sections {f.name}")
     if f.suffix == ".py" and f.is_file():
+        body = f.read_text(errors="replace")
         try:
-            compile(f.read_text(errors="replace"), str(f), "exec")
+            tree = ast.parse(body, str(f))
         except SyntaxError as e:
             issues.append(f"python syntax error {f.name}: {e}")
+            tree = None
+        if tree is not None and f.name in tool_strings:
+            functions = {n.name for n in ast.walk(tree)
+                         if isinstance(n, ast.FunctionDef)}
+            strings = " ".join(n.value for n in ast.walk(tree)
+                               if isinstance(n, ast.Constant)
+                               and isinstance(n.value, str))
+            strings += " " + " ".join(
+                n.attr if isinstance(n, ast.Attribute) else n.id
+                for n in ast.walk(tree)
+                if isinstance(n, (ast.Attribute, ast.Name)))
+            if not tool_functions.get(f.name, set()) <= functions or \
+                    not all(mark in strings for mark in tool_strings[f.name]):
+                issues.append(f"tool file does not look like {f.name}: {f}")
     if not f.exists():
         try:
             name = f.relative_to(root)
@@ -181,6 +224,11 @@ if usage.exists():
         if len(cols) not in (3, 4) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cols[0]):
             issues.append(f"usage.tsv format usage.tsv:{n}")
 check_tsv(missed, "date\tscene\tmissed\tkind\treview_by", 5)
+if index in required and index.exists():
+    rows = [l for l in index.read_text(errors="replace").splitlines()
+            if l.startswith("|") and "---" not in l and "スキル名" not in l]
+    if not rows:
+        issues.append("skill index has no rows")
 if evaluation.exists():
     for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
         if line.startswith("|") and "---" not in line and "名前" not in line:
@@ -206,25 +254,75 @@ for unit in units:
         shown = unit
     if "/path/to/" in text:
         issues.append(f"systemd placeholder not replaced {shown}")
+    if "[Unit]" not in text:
+        issues.append(f"systemd unit without [Unit] {unit.name}")
     if unit.suffix == ".service":
+        if "[Service]" not in text:
+            issues.append(f"systemd service without [Service] {unit.name}")
         starts = re.findall(r"^ExecStart=(.*)$", text, re.M)
         if not starts:
             issues.append(f"systemd service without ExecStart {unit.name}")
         for line in starts:
-            tokens = [(t.split("=", 1)[-1] if "=" in t else t).strip("\"'").lstrip("-@+!:")
-                      for t in line.split()]
+            try:
+                raw = shlex.split(line)
+            except ValueError:
+                raw = line.split()
+            tokens = []
+            for t in raw:
+                t = t.lstrip("-@+!:")
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", t):
+                    t = t.split("=", 1)[1]  # env assignment value
+                tokens.append(t)
             if tokens and not tokens[0].startswith("/"):
                 issues.append(f"systemd ExecStart not absolute {unit.name} {tokens[0]}")
             for target in tokens:
-                if target.startswith("/") and not pathlib.Path(target).exists():
+                if "%" in target or "$" in target:
+                    issues.append(f"systemd ExecStart unresolved {unit.name} {target}")
+                elif target.startswith("/") and not pathlib.Path(target).exists():
                     issues.append(f"systemd ExecStart target missing {unit.name} {target}")
+            if "memory-db-daily" in unit.name and \
+                    not any(t.endswith("daily.py") for t in tokens):
+                issues.append(f"systemd daily service does not run daily.py {unit.name}")
+        for wd in re.findall(r"^WorkingDirectory=(\S+)", text, re.M):
+            if not wd.startswith("/") or not pathlib.Path(wd).is_dir():
+                issues.append(f"systemd WorkingDirectory missing {unit.name} {wd}")
     else:
-        if not re.search(r"^OnCalendar=", text, re.M):
+        if "[Timer]" not in text:
+            issues.append(f"systemd timer without [Timer] {unit.name}")
+        if not re.search(r"^OnCalendar=\S", text, re.M):
             issues.append(f"systemd timer without OnCalendar {unit.name}")
+        if not re.search(r"^WantedBy=timers\.target", text, re.M):
+            issues.append(f"systemd timer not wanted by timers.target {unit.name}")
         m = re.search(r"^Unit=(\S+)", text, re.M)
+        if m and not m.group(1).endswith(".service"):
+            issues.append(f"systemd timer Unit is not a service {unit.name}")
         service = unit.parent / (m.group(1) if m else unit.stem + ".service")
         if not service.exists():
             issues.append(f"systemd timer without service {unit.name}")
+
+# Personal records must not be tracked when the placed folder is a git
+# repository (templates/ in the kit itself is excluded: those are the
+# blank forms, not records).
+if (root / ".git").exists():
+    try:
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files"],
+                                 capture_output=True, text=True,
+                                 timeout=10).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        tracked = []
+    personal = re.compile(
+        r"^(MEMORY\.md|MEMORY_index\.md|todo\.md)$"
+        r"|^skill-library/(usage\.tsv|missed_openings\.tsv|evaluation_list\.md)$"
+        r"|(^|/)(memory\.db|search_test\.tsv|log_copies\.tsv|"
+        r"aggregation_start\.txt)$"
+        r"|(^|/)audit_[^/]*\.md$"
+        r"|(^|/)(\.env[^/]*|[^/]*credentials[^/]*|[^/]*secret[^/]*|"
+        r"id_rsa[^/]*|id_ed25519[^/]*)$"
+        r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|pem|key|p12|pfx|"
+        r"kdbx|bak|lock|log)$")
+    for name in tracked:
+        if not name.startswith("templates/") and personal.search(name):
+            issues.append(f"personal record tracked by git {name}")
 
 # Search test: format always; expectations only with a database, read-only.
 test_tsvs = list(root.rglob("search_test.tsv"))
@@ -243,6 +341,26 @@ for test_tsv in test_tsvs:
         continue
     try:
         c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        for table in ("memories", "history", "search_misses", "relations"):
+            if table not in tables:
+                issues.append(f"database table missing {table}")
+        mem_cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
+        for col in ("section", "summary", "body", "created", "updated",
+                    "deadline", "status", "source", "uses", "last_used",
+                    "valid_from", "valid_to", "recorded_at"):
+            if col not in mem_cols:
+                issues.append(f"memories column missing {col}")
+        tool = test_tsv.parent / "mem.py"
+        if tool.is_file():
+            m = re.search(r"^SCHEMA_VERSION\s*=\s*(\d+)",
+                          tool.read_text(errors="replace"), re.M)
+            version = c.execute("PRAGMA user_version").fetchone()[0]
+            if m and version > int(m.group(1)):
+                issues.append("database schema newer than mem.py")
+            elif m and version < int(m.group(1)):
+                issues.append("database schema not migrated yet")
         memory_count = c.execute("SELECT count(*) FROM memories").fetchone()[0]
         if form == "full" and memory_count and not rows:
             issues.append("search_test has no rows but memories exist")
@@ -259,12 +377,13 @@ for test_tsv in test_tsvs:
                 issues.append("mem_fts contents differ from memories")
             else:
                 for mid, summary, body in memories:
+                    # Every 8-char piece of every run, not just the ends:
+                    # drift in the middle of a long body must be caught.
                     chunks = []
                     for run in re.findall(r"[^\s]{3,}", f"{summary or ''} {body or ''}"):
-                        chunks.append(run[:8])
-                        if len(run) > 8:
-                            chunks.append(run[-8:])
-                    for chunk in chunks[:6]:
+                        chunks += [run[i:i + 8] for i in range(0, len(run), 8)
+                                   if len(run[i:i + 8]) >= 3]
+                    for chunk in dict.fromkeys(chunks):
                         phrase = '"' + chunk.replace('"', '""') + '"'
                         if not c.execute("SELECT 1 FROM mem_fts WHERE mem_fts MATCH ?"
                                          " AND rowid=?", (phrase, mid)).fetchone():
@@ -274,8 +393,14 @@ for test_tsv in test_tsvs:
                         continue
                     break
         sql = c.execute("SELECT sql FROM sqlite_master WHERE name='mem_fts'").fetchone()
-        if sql and sql[0] and "trigram" not in sql[0]:
-            issues.append("mem_fts tokenizer is not trigram")
+        if sql and sql[0]:
+            if "trigram" not in sql[0]:
+                issues.append("mem_fts tokenizer is not trigram")
+            # Production form is external-content over memories; a
+            # standalone FTS table drifts from the body it should mirror.
+            if not re.search(r"content\s*=\s*['\"]memories['\"]", sql[0]) or \
+                    not re.search(r"content_rowid\s*=\s*['\"]id['\"]", sql[0]):
+                issues.append("mem_fts is not external-content over memories")
         for cols in rows:
             if not cols[1].strip().isdigit():
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")
@@ -318,6 +443,27 @@ for test_tsv in test_tsvs:
         c.close()
     except sqlite3.Error as e:
         issues.append(f"search_test database unreadable: {e}")
+
+# Memory index reconciliation: the recorded index file must list exactly
+# the ids the database puts in the index (active/waiting, currently valid).
+if form == "full" and index_file is not None and index_file.is_file() \
+        and memory_dir is not None and (memory_dir / "memory.db").is_file():
+    try:
+        c = sqlite3.connect(f"file:{memory_dir / 'memory.db'}?mode=ro", uri=True)
+        now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
+        expected = {r[0] for r in c.execute(
+            "SELECT id FROM memories WHERE status IN ('active','waiting')"
+            " AND (valid_to IS NULL OR valid_to > ?)"
+            " AND (valid_from IS NULL OR valid_from <= ?)", (now, now))}
+        c.close()
+        listed = [int(x) for x in re.findall(
+            r"^- \[(\d+)\]", index_file.read_text(errors="replace"), re.M)]
+        if len(listed) != len(set(listed)):
+            issues.append("memory index lists an id twice")
+        if set(listed) != expected:
+            issues.append("memory index ids differ from database")
+    except sqlite3.Error as e:
+        issues.append(f"memory index check failed: {e}")
 
 for n in notes:
     print(n)

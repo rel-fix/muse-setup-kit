@@ -27,3 +27,16 @@ MEMORY.md.*.bak
 *.lock
 *.log
 /todo.md
+# Secrets never belong in the placed folder's repository.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+id_rsa*
+id_ed25519*
+*credentials*
+*secret*
+.ssh/

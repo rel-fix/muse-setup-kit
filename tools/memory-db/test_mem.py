@@ -227,6 +227,75 @@ mem.conn().close()
 checks.append(("search_fts_only on empty db returns empty",
                mem.search_fts_only("検索語彙") == []))
 
+# Multiple legacy history versions form a chain: asof in each period
+# returns exactly the one version believed then, not every version.
+legacy3 = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+lc = sqlite3.connect(legacy3)
+lc.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY, section TEXT, summary TEXT, body TEXT, created TEXT, updated TEXT, deadline TEXT, status TEXT, source TEXT, uses INTEGER, last_used TEXT)")
+lc.execute("INSERT INTO memories VALUES(1,'事実','現在の要約','第三版の本文','2026-01-01T00:00:00','2026-01-03T00:00:00',NULL,'active',NULL,0,NULL)")
+lc.execute("CREATE TABLE history(id INTEGER, body TEXT, at TEXT)")
+lc.execute("INSERT INTO history VALUES(1,'第一版の本文','2026-01-02T00:00:00')")
+lc.execute("INSERT INTO history VALUES(1,'第二版の本文','2026-01-03T00:00:00')")
+lc.commit(); lc.close()
+mem.DB = legacy3
+periods = [("2026-01-01T12:00:00", "第一版の本文"),
+           ("2026-01-02T12:00:00", "第二版の本文"),
+           ("2026-01-03T12:00:00", "第三版の本文")]
+checks.append(("legacy multi-version history asof returns one version each",
+               all([r[3] for r in mem.asof(t) if r[0] == 1] == [body]
+                   for t, body in periods)))
+# Reopening (migration again) must not move the chain.
+mem.conn().close()
+checks.append(("legacy history chain is idempotent",
+               all([r[3] for r in mem.asof(t) if r[0] == 1] == [body]
+                   for t, body in periods)))
+
+# Secret entrance guard: credential-shaped text is refused and not
+# stored; a secret-like search term is not recorded as a miss.
+fake = "ghp_" + "A" * 24
+try:
+    mem.add("事実", "鍵のメモ", f"token {fake}")
+    secret_ok = False
+except ValueError:
+    secret_ok = True
+mem.search_logged(fake)
+checks.append(("secret-like text refused and miss not recorded",
+               secret_ok
+               and mem.conn().execute(
+                   "SELECT COUNT(*) FROM memories WHERE body LIKE ?",
+                   ("%" + fake + "%",)).fetchone()[0] == 0
+               and all(fake not in q for q, _ in mem.misses())))
+example_id = mem.add("事実", "鍵の形の例", f"例示 {fake}", allow_secret=True)
+checks.append(("non-secret example can be recorded explicitly",
+               mem.get(example_id) is not None))
+
+# Daily end to end: waiting past deadline stays waiting (reported),
+# active past deadline completes, backup and index are produced.
+daily2 = pathlib.Path(tempfile.mkdtemp())
+for name in ("mem.py", "daily.py"):
+    shutil.copy(pathlib.Path(__file__).parent / name, daily2 / name)
+env2 = dict(os.environ, MEMORY_DB=str(daily2 / "memory.db"),
+            MEMORY_INDEX=str(daily2 / "MEMORY_index.md"))
+for args in (["add", "進行中", "期限切れ待ち", "本文", "2000-01-01",
+              "--status", "waiting"],
+             ["add", "進行中", "期限切れ通常", "本文", "2000-01-01"]):
+    subprocess.run([sys.executable, str(daily2 / "mem.py")] + args,
+                   env=env2, check=True, capture_output=True)
+r = subprocess.run([sys.executable, str(daily2 / "daily.py")], env=env2,
+                   capture_output=True, text=True)
+dc = sqlite3.connect(daily2 / "memory.db")
+statuses = dict(dc.execute("SELECT summary,status FROM memories").fetchall())
+dc.close()
+index_text = (daily2 / "MEMORY_index.md").read_text()
+checks.append(("daily keeps waiting, completes active, backs up, indexes",
+               r.returncode == 0
+               and statuses == {"期限切れ待ち": "waiting",
+                                "期限切れ通常": "done"}
+               and "期限切れ待ち" in index_text
+               and "期限切れ通常" not in index_text
+               and len(list(daily2.glob("memory_backup_*.db"))) == 1
+               and not list(daily2.glob("*.tmp"))))
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")
