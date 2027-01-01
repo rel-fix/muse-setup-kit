@@ -20,7 +20,7 @@ Usage:
   python3 mem.py index               # print the index (active/waiting only)
   python3 mem.py count
   python3 mem.py misses              # search terms that found nothing
-  python3 mem.py reorg               # move past-deadline memories to done
+  python3 mem.py reorg               # expire active past deadline; report waiting
 
 Temporal facts: valid_from / valid_to say when a fact is (was) true in the
 world (valid_to is the exclusive end; NULL means still true), recorded_at
@@ -66,9 +66,39 @@ def _ensure_columns(c, table, columns):
             c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
     return existing
 
+def _fts_indexed_ids(c):
+    # External-content FTS5: SELECT from mem_fts reads the content table,
+    # so it returns unindexed rows too. The docsize shadow table lists
+    # the rowids actually present in the index.
+    return {r[0] for r in c.execute("SELECT id FROM mem_fts_docsize")}
+
+def _read_conn():
+    """Read-only connection when the database is already current, so
+    searches do not take a write lock or migrate on every read. Falls
+    back to conn() (which migrates) when anything is missing or stale."""
+    if DB.is_file():
+        try:
+            c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+            c.execute("PRAGMA busy_timeout=5000")
+            tables = {r[0] for r in c.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+            cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
+            if (c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+                    and {"memories", "history", "search_misses", "relations",
+                         "mem_fts"} <= tables
+                    and set(COLUMNS) <= cols
+                    and _fts_indexed_ids(c) == {r[0] for r in c.execute(
+                        "SELECT id FROM memories")}):
+                return c
+            c.close()
+        except sqlite3.Error:
+            pass
+    return conn()
+
 def conn():
     c = sqlite3.connect(DB, timeout=5)
     c.execute("PRAGMA busy_timeout=5000")
+    c.execute("BEGIN IMMEDIATE")  # serialize migration against other writers
     version = c.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         c.close()
@@ -85,8 +115,9 @@ def conn():
               " WHERE recorded_at IS NULL OR valid_from IS NULL")
     had_fts = c.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone()
     c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(summary, body, content='memories', content_rowid='id', tokenize='trigram')")
-    if not had_fts or {(r[0], r[1], r[2]) for r in c.execute("SELECT rowid, summary, body FROM mem_fts")} != {(r[0], r[1], r[2]) for r in c.execute("SELECT id, summary, body FROM memories")}:
-        # Retrofit over existing rows (or drift): index the content table.
+    if not had_fts or _fts_indexed_ids(c) != {r[0] for r in c.execute("SELECT id FROM memories")}:
+        # Retrofit over existing rows (or unindexed drift): rebuild.
+        # Same-id content drift is rebuilt by daily.py (rebuild_fts).
         c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
     c.execute("CREATE TABLE IF NOT EXISTS search_misses(q TEXT, created TEXT)")
     old_misses = _ensure_columns(c, "search_misses", {"q": "TEXT", "created": "TEXT"})
@@ -97,14 +128,27 @@ def conn():
     if "id" in old_history:  # older local schema: history(id, body, at)
         c.execute("UPDATE history SET memory_id=COALESCE(memory_id, id)")
         if "at" in old_history:
-            c.execute("UPDATE history SET changed=COALESCE(changed, at),"
-                      " recorded_at=COALESCE(recorded_at, at)")
-    # Legacy history rows may lack section/summary/valid interval: fill
-    # what the current row still knows; the rest stays NULL, not invented.
+            # at is the replacement time: it becomes changed/valid_to,
+            # not recorded_at (filled from creation below).
+            c.execute("UPDATE history SET changed=COALESCE(changed, at)")
+    # Legacy history rows lack summary/valid interval. The old version
+    # was believed from the memory's creation until it was replaced
+    # (changed), so recorded_at/valid_from come from creation, not from
+    # the replacement time -- otherwise asof before the replacement
+    # loses the old version. Summary is not filled from the current
+    # row (that is the new version's summary); it stays NULL.
     c.execute("UPDATE history SET section=COALESCE(section,(SELECT section FROM memories WHERE memories.id=history.memory_id)),"
-              " summary=COALESCE(summary,(SELECT summary FROM memories WHERE memories.id=history.memory_id)),"
-              " recorded_at=COALESCE(recorded_at, changed), valid_to=COALESCE(valid_to, changed)"
-              " WHERE section IS NULL OR summary IS NULL OR recorded_at IS NULL OR valid_to IS NULL")
+              " recorded_at=COALESCE(recorded_at,(SELECT created FROM memories WHERE memories.id=history.memory_id), changed),"
+              " valid_from=COALESCE(valid_from,(SELECT created FROM memories WHERE memories.id=history.memory_id)),"
+              " valid_to=COALESCE(valid_to, changed)"
+              " WHERE section IS NULL OR recorded_at IS NULL OR valid_from IS NULL OR valid_to IS NULL")
+    # A current version replaced at history.changed was recorded then,
+    # not at creation (legacy rows backfill recorded_at from created,
+    # which would make asof return both versions for earlier times).
+    c.execute("UPDATE memories SET recorded_at=(SELECT MAX(changed) FROM history"
+              " WHERE history.memory_id=memories.id)"
+              " WHERE EXISTS(SELECT 1 FROM history WHERE history.memory_id=memories.id"
+              " AND history.changed > COALESCE(memories.recorded_at,''))")
     c.execute("CREATE TABLE IF NOT EXISTS relations(a INTEGER, b INTEGER, kind TEXT)")
     for _tbl, _cols in (("memories", ("created","updated","deadline","valid_from","valid_to","recorded_at","last_used")),
                         ("history", ("valid_from","valid_to","recorded_at","changed"))):
@@ -261,7 +305,7 @@ def asof(t, q=None):
     if len(t) == 10:  # date only means the end of that day
         t += "T23:59:59"
     t = _norm_dt(t)
-    c = conn()
+    c = _read_conn()
     rows = c.execute(
         "SELECT id,section,summary,body,valid_from,valid_to,recorded_at FROM memories"
         " WHERE recorded_at<=? AND (valid_from IS NULL OR valid_from<=?)"
@@ -290,13 +334,15 @@ def search_fts_only(q, limit=10):
     """Pure FTS, no LIKE fallback (for comparison measurements)."""
     if len(q) < 3:
         raise ValueError("query too short to measure FTS")
+    if not DB.is_file():
+        raise ValueError("FTS table missing, cannot measure")
     _raw = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
-        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or {r[0] for r in _raw.execute("SELECT rowid FROM mem_fts")} != {r[0] for r in _raw.execute("SELECT id FROM memories")}:
-            raise ValueError("FTS table missing, cannot measure")
+        if not _raw.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone() or _fts_indexed_ids(_raw) != {r[0] for r in _raw.execute("SELECT id FROM memories")}:
+            raise ValueError("FTS table missing or unindexed rows, cannot measure")
     finally:
         _raw.close()
-    c = conn(); cur, cur_params = _current()
+    c = _read_conn(); cur, cur_params = _current()
     match = " OR ".join('"' + t.replace('"', '""') + '"' for t in q.split())
     return c.execute(
         "SELECT m.id,m.section,m.summary FROM mem_fts f JOIN memories m ON m.id=f.rowid"
@@ -304,11 +350,11 @@ def search_fts_only(q, limit=10):
         (match, *cur_params, limit)).fetchall()
 
 def relations_list():
-    return conn().execute("SELECT a,b,kind FROM relations ORDER BY a,b").fetchall()
+    return _read_conn().execute("SELECT a,b,kind FROM relations ORDER BY a,b").fetchall()
 
 def search_fts(q, limit=10):
     """Full-text search over current facts only (closed facts excluded)."""
-    c = conn(); rows = []
+    c = _read_conn(); rows = []
     cur, cur_params = _current()
     if len(q) >= 3:
         try:
@@ -352,7 +398,7 @@ def similar(q, limit=10, threshold=0.05):
         import numpy as np
     except ImportError:
         return []
-    c = conn()
+    c = _read_conn()
     stamp = c.execute("SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(MAX(updated),'')"
                       " FROM memories").fetchone() + (_now()[:16],)
     if _sim_cache.get("stamp") != stamp or _sim_cache.get("db") != str(DB):
@@ -417,9 +463,9 @@ def search_hybrid(q, limit=10):
     return rows[:limit]
 
 def search(q, limit=10):
-    """FTS results first (order unchanged), similar search fills the rest.
-    This cannot push an FTS hit out of the list, so it cannot make the
-    existing search test worse; it only adds paraphrase matches."""
+    """FTS results first (order unchanged), similar search fills the rest,
+    so an FTS hit is not pushed out of the list. Whether that keeps the
+    search test green is measured with search_test.tsv, not assumed."""
     rows = search_fts(q, limit)
     if len(rows) < limit:
         seen = {r[0] for r in rows}
@@ -431,14 +477,14 @@ def search(q, limit=10):
     return rows
 
 def get(i, record_use=False):
-    row = conn().execute(
+    row = _read_conn().execute(
         "SELECT id,section,summary,body,updated FROM memories WHERE id=?", (i,)).fetchone()
     if row and record_use:
         touch(i)
     return row
 
 def show(i):
-    return conn().execute(
+    return _read_conn().execute(
         "SELECT id,section,summary,body,valid_from,valid_to,recorded_at,status,deadline"
         " FROM memories WHERE id=?", (i,)).fetchone()
 
@@ -451,7 +497,7 @@ def one_line(text, limit=80):
     return t if len(t) <= limit else t[:limit] + "…"
 
 def index():
-    return conn().execute(
+    return _read_conn().execute(
         "SELECT id,section,summary FROM memories"
         " WHERE status IN ('active','waiting') AND (valid_to IS NULL OR valid_to > ?)"
         " AND (valid_from IS NULL OR valid_from <= ?)"
@@ -470,6 +516,14 @@ def touch(i):
     c = conn()
     c.execute("UPDATE memories SET uses=uses+1,last_used=? WHERE id=?",
               (datetime.date.today().isoformat(), i))
+    c.commit()
+
+def rebuild_fts():
+    """Rebuild the FTS index from the content table. Catches same-id
+    content drift that the indexed-id check cannot see; daily.py runs
+    this once a day (cheap at personal scale)."""
+    c = conn()
+    c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
     c.commit()
 
 def reorg():
@@ -507,7 +561,7 @@ def search_logged(q, limit=10):
     return rows
 
 def misses():
-    return conn().execute(
+    return _read_conn().execute(
         "SELECT q,COUNT(*) FROM search_misses GROUP BY q ORDER BY 2 DESC").fetchall()
 
 if __name__ == "__main__":
@@ -573,7 +627,7 @@ if __name__ == "__main__":
             for r in index():
                 print(f"- [{r[0]}] {r[1]}: {one_line(r[2])}")
         elif cmd == "count":
-            print(conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+            print(_read_conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0])
         elif cmd == "misses":
             for q, n in misses():
                 print(n, q)

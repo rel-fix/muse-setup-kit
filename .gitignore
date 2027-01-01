@@ -17,3 +17,13 @@ audit_*.md
 log_copies.tsv
 aggregation_start.txt
 MEMORY.md.*.bak
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.tmp
+*.lock
+*.log
+/todo.md

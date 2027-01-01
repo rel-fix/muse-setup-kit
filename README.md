@@ -8,7 +8,7 @@
 
 長く使うAIエージェントのセットアップと運用のためのキットです。主対象はMuseで、常駐文脈・スキル登録・クラウドブラウザのような具体的な話はMuseの環境を前提に書いています。記憶・ルール・スキルの分け方のような中身は、他のエージェント環境でも使えます。使うほど記憶・ルール・スキルが増える前提で、すべてを常駐させると文脈が膨らむため、増えた分を常駐から分け、場面が来たら必要なものだけを開く形を、雛形・スキル・ツール一式でまとめています。引く決まりは、宣言の段階とセットでないと守られません。
 
-元々ある機能と重なる部分は正本を1つに決め、止められないものはキット側を取り込まず、導入形（最小／完成形（旧称：部分）／記憶DB移行形（旧称：フル））で部分導入できます。記憶は、完成形では既存の仕組みを正本とし、記憶DB移行形ではデータベースを正本として既存の記憶ファイルは索引にします。移行は目次が常駐文脈を圧迫し始めたときに検討します。
+元々ある機能と重なる部分は正本を1つに決め、止められないものはキット側を取り込まず、導入形（最小／完成形（旧称：部分）／記憶DB移行形（旧称：フル））で部分導入できます。記憶は、最小・完成形では既存の仕組みを正本とし、記憶DB移行形ではデータベースを正本として既存の記憶ファイルは索引にします。移行は目次が常駐文脈を圧迫し始めたときに検討します。
 
 記憶をデータベースで管理する仕組みは他にもあります。ここでは、常駐文脈を少なく保つ運用の形として、ルールやスキル、委任や定期ジョブの手順、冪等性、足す前に引く、旧経路の削除、境界での検証、委任の予算といった運用原則と合わせてまとめています。
 
@@ -23,11 +23,11 @@
 <tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。宣言は入口点検表の段階に従う</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/agents/category.md">templates/agents/category.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 <tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を入口点検表の宣言の段階で宣言する</td><td><a href="templates/skill-library/INDEX.md">templates/skill-library/INDEX.md</a></td></tr>
 <tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td><a href="skills/skill-intake-review/SKILL.md">skill-intake-review</a></td></tr>
-<tr><td>文脈の節約とスクリプト化</td><td>新しい作業・使用量65％超・大きな作業の前に、分ける／移る／委任する提案を出す。同じ手順3回以上の見込み・対象10件以上・大きな一覧／ログは、1件で判定を確定してスクリプト化し、件数・失敗・結論だけ読む。判定の正本は templates/AGENTS.md、入口点検表は短い判定質問だけを持つ</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
+<tr><td>文脈の節約とスクリプト化</td><td>新しい作業・使用量65％超・大きな作業の前に、分ける／移る／委任する提案を出す。同じ手順3回以上の見込み・対象10件以上・大きな一覧／ログは、1件で判定を確定してスクリプト化し、件数・失敗・結論だけ読む。判定の正本は入口点検表で、templates/AGENTS.md には判定を書かない</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a></td></tr>
 <tr><td>参照知識の使い方</td><td>置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける</td><td><a href="skills/reference_use/SKILL.md">reference_use</a></td></tr>
 <tr><td>運用の手順</td><td>委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証</td><td><a href="skills/delegate_with_fixed_completion_conditions/SKILL.md">delegate_with_fixed_completion_conditions</a><br><a href="skills/confirm_scope_before_building_structural_change/SKILL.md">confirm_scope_before_building_structural_change</a><br><a href="skills/check_primary_source_before_stating_cause/SKILL.md">check_primary_source_before_stating_cause</a><br><a href="skills/budget_shared_quota_for_periodic_jobs/SKILL.md">budget_shared_quota_for_periodic_jobs</a><br><a href="skills/verify_through_the_consumer_path/SKILL.md">verify_through_the_consumer_path</a></td></tr>
 <tr><td>仕組みの調査と説明（任意）</td><td>探索を分けて並行に調べ、仕組みを説明する。コードを扱う環境向けの任意スキル</td><td><a href="skills/codebase-explanation/SKILL.md">codebase-explanation</a></td></tr>
-<tr><td>配線の機械判定</td><td>必須ファイルの実在と実体（ファイルであること、Pythonの構文）、置換漏れ、索引とカテゴリのpath実在、記録ファイルの形式、systemd雛形の置換漏れとExecStart先、検索表の中身と検索試験を件数で判定する。キット側から実行する。自動では直さない</td><td><a href="tools/doctor.py">tools/doctor.py</a></td></tr>
+<tr><td>配線の機械判定</td><td>必須ファイルの実在と実体（ファイルであること、Pythonの構文）、置換漏れ、索引とカテゴリのpath実在、記録ファイルの形式、systemd雛形の置換漏れ・ExecStart先・タイマーとサービスの対、空の必須ファイルと空の検索試験、記憶の正本記録と導入形の一致、検索表の索引漏れ・古い中身と検索試験を件数で判定する。キット側から実行する。自動では直さない</td><td><a href="tools/doctor.py">tools/doctor.py</a></td></tr>
 <tr><td>書き方と記録</td><td>例は環境の実例をそのまま入れず一般的な言い方へ直す。案は思いつきを並べず、効果が測れるか、手間に対して使う場面があるかを添える。ルールは出所を分け、曖昧さの削除を全面禁止や例外の新造にしない</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 </tbody>
 </table>

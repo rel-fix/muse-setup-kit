@@ -196,7 +196,36 @@ lc.commit(); lc.close()
 mem.DB = legacy2
 checks.append(("legacy history migrates and FTS retrofits",
                1 in [r[0] for r in mem.search_fts("旧形式の本文")]
-               and mem.conn().execute("SELECT memory_id, summary, recorded_at FROM history").fetchone() == (1, "旧形式の要約", "2026-01-02T00:00:00")))
+               and mem.conn().execute("SELECT memory_id, summary, recorded_at, valid_from, valid_to FROM history").fetchone()
+               == (1, None, "2026-01-01T00:00:00", "2026-01-01T00:00:00", "2026-01-02T00:00:00")))
+# The legacy old version must be visible to asof before the replacement:
+# recorded_at comes from creation, not from the replacement time.
+believed = [r for r in mem.asof("2026-01-01T12:00:00") if r[0] == 1]
+checks.append(("legacy history version visible in asof before replacement",
+               len(believed) == 1 and believed[0][3] == "書き換え前の本文"))
+# A row inserted bypassing the FTS index is re-indexed on next open
+# (the indexed-id check reads the docsize shadow table, not mem_fts,
+# whose SELECT would return the unindexed row and hide the drift).
+lc = sqlite3.connect(legacy2)
+lc.execute("INSERT INTO memories(id,section,summary,body,created,updated,status,uses)"
+           " VALUES(2,'事実','未索引の要約','未索引の独特本文','2026-01-03T00:00:00','2026-01-03T00:00:00','active',0)")
+lc.commit(); lc.close()
+checks.append(("unindexed row is retrofitted on open",
+               2 in [r[0] for r in mem.search_fts("未索引の独特本文")]))
+# Reads do not need a writable database file once the schema is current.
+import os as _os
+_os.chmod(legacy2, 0o444)
+try:
+    readonly_ok = 1 in [r[0] for r in mem.search_fts("旧形式の本文")]
+finally:
+    _os.chmod(legacy2, 0o644)
+checks.append(("search works on a read-only database file", readonly_ok))
+# Empty database: pure FTS measurement returns empty, not an error.
+empty_db = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+mem.DB = empty_db
+mem.conn().close()
+checks.append(("search_fts_only on empty db returns empty",
+               mem.search_fts_only("検索語彙") == []))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

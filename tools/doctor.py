@@ -46,6 +46,16 @@ if agents.exists():
             memory_dir = root / memory_dir
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
+if agents.exists():
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    m = re.search(r"記憶の正本[:：]\s*([^\s、<]+)", header)
+    expected_source = "データベース" if form == "full" else "既存の記憶"
+    if not m:
+        issues.append("memory source not recorded in AGENTS.md")
+    elif m.group(1) != expected_source:
+        issues.append(f"memory source {m.group(1)} does not match form {form}")
+    if form != "full" and memory_dir is not None:
+        issues.append("memory tool folder recorded but form is not full")
 if recorded_form is None and agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
@@ -81,9 +91,17 @@ if form == "full":
     else:
         required += [memory_dir / "mem.py", memory_dir / "daily.py",
                      memory_dir / "search_test.tsv", memory_dir / "memory.db"]
+tool_markers = {"mem.py": ("SCHEMA_VERSION", "mem_fts"),
+                "daily.py": ("memory_backup_", "daily.lock")}
 for f in required:
     if f.exists() and not f.is_file():
         issues.append(f"required path is not a file {f}")
+    if f.is_file() and f.stat().st_size == 0:
+        issues.append(f"required file is empty {f.name}")
+    if f.name in tool_markers and f.is_file():
+        body = f.read_text(errors="replace")
+        if not all(mark in body for mark in tool_markers[f.name]):
+            issues.append(f"tool file does not look like {f.name}: {f}")
     if f.suffix == ".py" and f.is_file():
         try:
             compile(f.read_text(errors="replace"), str(f), "exec")
@@ -138,6 +156,9 @@ if skill_root.is_dir():
 def check_tsv(path, header, columns, date_first=True):
     if not path.exists():
         return []
+    lines = [l for l in path.read_text(errors="replace").splitlines() if l.strip()]
+    if not lines or lines[0] != header:
+        issues.append(f"{path.name} header missing or wrong")
     rows = []
     for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
         if not line.strip() or line.startswith("#") or line == header:
@@ -150,6 +171,9 @@ def check_tsv(path, header, columns, date_first=True):
     return rows
 
 if usage.exists():
+    _lines = [l for l in usage.read_text(errors="replace").splitlines() if l.strip()]
+    if not _lines or _lines[0] not in ("date\tname\tscene", "date\tname\tscene\taggregated"):
+        issues.append("usage.tsv header missing or wrong")
     for n, line in enumerate(usage.read_text(errors="replace").splitlines(), 1):
         if not line.strip() or line.startswith("#") or line in ("date\tname\tscene", "date\tname\tscene\taggregated"):
             continue
@@ -164,16 +188,43 @@ if evaluation.exists():
             if len(cells) >= 2 and cells[1] not in ("候補", "精査済み", "取り込み済み", "見送り"):
                 issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
 
-# systemd units, when placed: no template placeholder may remain and the
-# ExecStart target must exist.
-for unit in sorted(root.rglob("*.service")) + sorted(root.rglob("*.timer")):
+# systemd units, when placed (under root or the memory tool folder):
+# no template placeholder may remain, a service needs an ExecStart
+# whose absolute targets exist, and a timer needs OnCalendar plus its
+# service (same stem, or an explicit Unit=).
+unit_dirs = [root] + ([memory_dir] if memory_dir is not None and memory_dir.is_dir() else [])
+units, seen_units = [], set()
+for d in unit_dirs:
+    for unit in sorted(d.rglob("*.service")) + sorted(d.rglob("*.timer")):
+        if unit.resolve() not in seen_units:
+            seen_units.add(unit.resolve()); units.append(unit)
+for unit in units:
     text = unit.read_text(errors="replace")
+    try:
+        shown = unit.relative_to(root)
+    except ValueError:
+        shown = unit
     if "/path/to/" in text:
-        issues.append(f"systemd placeholder not replaced {unit.relative_to(root)}")
-    for line in re.findall(r"^ExecStart=(.*)$", text, re.M):
-        for target in line.split():
-            if target.startswith("/") and not pathlib.Path(target).exists():
-                issues.append(f"systemd ExecStart target missing {unit.name} {target}")
+        issues.append(f"systemd placeholder not replaced {shown}")
+    if unit.suffix == ".service":
+        starts = re.findall(r"^ExecStart=(.*)$", text, re.M)
+        if not starts:
+            issues.append(f"systemd service without ExecStart {unit.name}")
+        for line in starts:
+            tokens = [(t.split("=", 1)[-1] if "=" in t else t).strip("\"'").lstrip("-@+!:")
+                      for t in line.split()]
+            if tokens and not tokens[0].startswith("/"):
+                issues.append(f"systemd ExecStart not absolute {unit.name} {tokens[0]}")
+            for target in tokens:
+                if target.startswith("/") and not pathlib.Path(target).exists():
+                    issues.append(f"systemd ExecStart target missing {unit.name} {target}")
+    else:
+        if not re.search(r"^OnCalendar=", text, re.M):
+            issues.append(f"systemd timer without OnCalendar {unit.name}")
+        m = re.search(r"^Unit=(\S+)", text, re.M)
+        service = unit.parent / (m.group(1) if m else unit.stem + ".service")
+        if not service.exists():
+            issues.append(f"systemd timer without service {unit.name}")
 
 # Search test: format always; expectations only with a database, read-only.
 test_tsvs = list(root.rglob("search_test.tsv"))
@@ -192,11 +243,36 @@ for test_tsv in test_tsvs:
         continue
     try:
         c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        c.execute("SELECT count(*) FROM memories").fetchone()  # probe even with no test rows
+        memory_count = c.execute("SELECT count(*) FROM memories").fetchone()[0]
+        if form == "full" and memory_count and not rows:
+            issues.append("search_test has no rows but memories exist")
         if not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mem_fts'").fetchone():
             issues.append("mem_fts table missing")
-        elif {(r[0], r[1], r[2]) for r in c.execute("SELECT rowid, summary, body FROM mem_fts")} != {(r[0], r[1], r[2]) for r in c.execute("SELECT id, summary, body FROM memories")}:
-            issues.append("mem_fts contents differ from memories")
+        else:
+            # SELECT from an external-content FTS table reads the content
+            # table, so it cannot see unindexed rows. The docsize shadow
+            # table lists actually-indexed rowids; same-id content drift
+            # is caught by MATCH-ing chunks of each row's own text.
+            indexed = {r[0] for r in c.execute("SELECT id FROM mem_fts_docsize")}
+            memories = c.execute("SELECT id, summary, body FROM memories").fetchall()
+            if indexed != {r[0] for r in memories}:
+                issues.append("mem_fts contents differ from memories")
+            else:
+                for mid, summary, body in memories:
+                    chunks = []
+                    for run in re.findall(r"[^\s]{3,}", f"{summary or ''} {body or ''}"):
+                        chunks.append(run[:8])
+                        if len(run) > 8:
+                            chunks.append(run[-8:])
+                    for chunk in chunks[:6]:
+                        phrase = '"' + chunk.replace('"', '""') + '"'
+                        if not c.execute("SELECT 1 FROM mem_fts WHERE mem_fts MATCH ?"
+                                         " AND rowid=?", (phrase, mid)).fetchone():
+                            issues.append("mem_fts contents differ from memories")
+                            break
+                    else:
+                        continue
+                    break
         sql = c.execute("SELECT sql FROM sqlite_master WHERE name='mem_fts'").fetchone()
         if sql and sql[0] and "trigram" not in sql[0]:
             issues.append("mem_fts tokenizer is not trigram")

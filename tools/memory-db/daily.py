@@ -25,6 +25,9 @@ mem_tool.DB = db
 if not db.is_file():
     print(f"database not found: {db} (add a memory first with mem.py add)")
     sys.exit(1)
+if not index_path.parent.is_dir():
+    print(f"index folder not found: {index_path.parent}", file=sys.stderr)
+    sys.exit(1)
 
 lock = db.with_name(db.name + ".daily.lock")
 try:
@@ -53,11 +56,15 @@ try:
     backup_path = db.with_name(f"memory_backup_{stamp}.db")
     raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     raw.execute("PRAGMA busy_timeout=5000")
-    dest = sqlite3.connect(f"file:{backup_path}?mode=rwc", uri=True)
+    os.close(os.open(backup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    dest = sqlite3.connect(f"file:{backup_path}?mode=rw", uri=True)
     try:
         raw.backup(dest)
-    finally:
+    except BaseException:
         dest.close(); raw.close()
+        backup_path.unlink(missing_ok=True)  # do not keep a partial backup
+        raise
+    dest.close(); raw.close()
     check = sqlite3.connect(f"file:{backup_path}?mode=ro", uri=True)
     try:
         check.execute("SELECT count(*) FROM memories").fetchone()
@@ -69,6 +76,7 @@ try:
 
     c = mem_tool.conn()  # migrates old schemas in place
     counts = mem_tool.reorg()
+    mem_tool.rebuild_fts()  # same-id content drift the id check cannot see
     rows = mem_tool.index()
     lines = ["# MEMORY.md", "",
              "記憶の本体はSQLite。ここには検索IDと1行の説明だけを置く。"
@@ -81,7 +89,7 @@ try:
     if sum(1 for l in lines if l.startswith("- [")) != len(rows):
         print("index line count does not match database, stopping", file=sys.stderr)
         sys.exit(1)
-    tmp = index_path.with_name(f".{index_path.name}.{os.getpid()}.tmp")
+    tmp = index_path.with_name(f".{index_path.name}.{stamp}.tmp")
     with open(tmp, "x", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     try:
