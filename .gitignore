@@ -53,3 +53,10 @@ id_ed25519*
 *private-key*
 auth.json
 .ssh/
+*.age
+*.gpg
+*.asc
+wallet.dat
+cookies.txt
+session*.json
+.aws/

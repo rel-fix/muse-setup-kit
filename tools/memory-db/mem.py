@@ -21,6 +21,10 @@ Usage:
   python3 mem.py count
   python3 mem.py misses              # search terms that found nothing
   python3 mem.py reorg               # expire active past deadline; report waiting
+  python3 mem.py waiting             # waiting past deadline (never auto-completed)
+  python3 mem.py migrate             # create/migrate the DB explicitly
+  python3 mem.py export [path]       # memories as JSON lines (migration/reconciliation)
+  python3 mem.py import <path>       # import JSON lines, print old->new id mapping
 
 Temporal facts: valid_from / valid_to say when a fact is (was) true in the
 world (valid_to is the exclusive end; NULL means still true), recorded_at
@@ -38,7 +42,7 @@ UTC and must not be mixed in, or closed facts linger for the UTC offset.
 
 The database lives next to this script as memory.db, or at $MEMORY_DB.
 """
-import sqlite3, sys, pathlib, os, datetime, re, math, hashlib, tempfile, threading
+import sqlite3, sys, pathlib, os, datetime, re, math, hashlib, tempfile, threading, json
 from collections import Counter
 
 DB = pathlib.Path(os.environ.get("MEMORY_DB", pathlib.Path(__file__).parent / "memory.db"))
@@ -79,6 +83,16 @@ _SECRET_PATTERNS = [re.compile(x) for x in (
     r"(?i)\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s]{8,}",
     r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
     r"AGE-SECRET-KEY-[A-Z0-9]{20,}",
+    r"\bsk-(?:proj|ant|live)-[A-Za-z0-9_-]{16,}\b",
+    r"\bya29\.[A-Za-z0-9_-]{20,}\b",
+    r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+",
+    r"https://(?:discord|discordapp)\.com/api/webhooks/\d+/[A-Za-z0-9_-]+",
+    r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b",  # telegram bot token shape
+    r"(?i)\bAuthorization\s*:\s*(?:Basic|Bearer)\s+\S+",
+    r"(?i)\b(?:cookie|session|passwd|password|api[_-]?key|access[_-]?token|"
+    r"client[_-]?secret|auth[_-]?token)\s*[:=]\s*[^\s]{8,}",
+    r"(?:パスワード|秘密鍵|アクセスキー)\s*[:：]\s*[^\s]{4,}",
+    r"[?&](?:token|api[_-]?key|access_token|password)=[^&\s]{8,}",
 )]
 def _looks_secret(text):
     return any(p.search(text or "") for p in _SECRET_PATTERNS)
@@ -102,33 +116,49 @@ def _fts_indexed_ids(c):
     return {r[0] for r in c.execute("SELECT id FROM mem_fts_docsize")}
 
 def _read_conn():
-    """Read-only connection when the database is already current, so
-    searches do not take a write lock or migrate on every read. Falls
-    back to conn() (which migrates) when anything is missing or stale."""
-    if DB.is_file():
-        try:
-            c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
-            c.execute("PRAGMA busy_timeout=5000")
-            # One snapshot for the checks and the caller's queries, so a
-            # concurrent writer cannot change the data between the
-            # indexed-id check and the search itself.
-            c.execute("BEGIN")
-            tables = {r[0] for r in c.execute(
-                "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
-            cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
-            hcols = {r[1] for r in c.execute("PRAGMA table_info(history)")}
-            if (c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-                    and {"memories", "history", "search_misses", "relations",
-                         "mem_fts"} <= tables
-                    and set(COLUMNS) <= cols
-                    and set(HISTORY_COLUMNS) <= hcols
-                    and _fts_indexed_ids(c) == {r[0] for r in c.execute(
-                        "SELECT id FROM memories")}):
-                return c
+    """Read-only connection for pure reads. A read never creates the
+    database and never migrates it: a missing, old-schema, or
+    index-drifted database is an error telling the caller to run the
+    explicit migrate step (or daily.py, which backs up first)."""
+    if not DB.is_file():
+        raise ValueError(f"memory database not found: {DB} "
+                         "(run mem.py migrate or mem.py add first)")
+    try:
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error as e:
+        raise ValueError(f"memory database unreadable: {e}")
+    try:
+        c.execute("PRAGMA busy_timeout=5000")
+        # One snapshot for the checks and the caller's queries, so a
+        # concurrent writer cannot change the data between the
+        # indexed-id check and the search itself.
+        c.execute("BEGIN")
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        cols = {r[1] for r in c.execute("PRAGMA table_info(memories)")}
+        hcols = {r[1] for r in c.execute("PRAGMA table_info(history)")}
+        if (c.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
+                or not {"memories", "history", "search_misses", "relations",
+                        "mem_fts"} <= tables
+                or not set(COLUMNS) <= cols
+                or not set(HISTORY_COLUMNS) <= hcols
+                or _fts_indexed_ids(c) != {r[0] for r in c.execute(
+                    "SELECT id FROM memories")}):
             c.rollback(); c.close()
-        except sqlite3.Error:
-            pass
-    return conn()
+            raise ValueError("memory database is not migrated yet "
+                             "(run mem.py migrate or daily.py first)")
+        return c
+    except sqlite3.Error as e:
+        c.close()
+        raise ValueError(f"memory database unreadable or not migrated: {e}")
+
+def migrate():
+    """Explicit create/migrate step. Pure reads never do this."""
+    c = conn()
+    try:
+        return c.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+    finally:
+        c.close()
 
 def conn(write=False):
     c = sqlite3.connect(DB, timeout=5)
@@ -228,6 +258,20 @@ def conn(write=False):
 def _now():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
+def _require_text(name, value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must not be empty")
+    return value
+
+def _require_id(value):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"bad id: {value!r}")
+    return value
+
+def _check_interval(valid_from, valid_to):
+    if valid_from and valid_to and valid_to <= valid_from:
+        raise ValueError("valid_to must be after valid_from")
+
 def _fts_put(c, rowid, summary, body, old=None):
     if old is not None:
         # External-content FTS5 tables remove rows with the 'delete' command.
@@ -236,20 +280,29 @@ def _fts_put(c, rowid, summary, body, old=None):
     c.execute("INSERT INTO mem_fts(rowid,summary,body) VALUES(?,?,?)", (rowid, summary, body))
 
 def _insert(c, section, summary, body, now, deadline=None, source=None,
-            valid_from=None, recorded_at=None, status="active"):
+            valid_from=None, recorded_at=None, status="active",
+            valid_to=None, created=None, updated=None, uses=0,
+            last_used=None, keep_id=None):
+    _check_interval(valid_from or now, valid_to)
+    cols = ("id,section,summary,body,created,updated,deadline,status,source,uses,"
+            "last_used,valid_from,valid_to,recorded_at")
+    vals = (keep_id, section, summary, body, created or now, updated or now,
+            deadline, status, source, uses, last_used,
+            valid_from or now, valid_to, recorded_at or now)
+    if keep_id is None:
+        cols, vals = cols[3:], vals[1:]
     cur = c.execute(
-        "INSERT INTO memories(section,summary,body,created,updated,deadline,status,source,uses,"
-        "valid_from,valid_to,recorded_at)"
-        " VALUES(?,?,?,?,?,?,?,?,0,?,NULL,?)",
-        (section, summary, body, now, now, deadline, status, source,
-         valid_from or now, recorded_at or now))
+        f"INSERT INTO memories({cols}) VALUES({','.join('?' * len(vals))})", vals)
     _fts_put(c, cur.lastrowid, summary, body)
     return cur.lastrowid
 
 def _norm_dt(v):
     if not v:
         return v
-    d = __import__("datetime").datetime.fromisoformat(v)
+    try:
+        d = __import__("datetime").datetime.fromisoformat(v)
+    except (ValueError, TypeError):
+        raise ValueError(f"bad date/time: {v!r}")
     if d.tzinfo is not None:
         d = d.astimezone().replace(tzinfo=None)
     return d.isoformat(timespec="seconds")
@@ -257,6 +310,8 @@ def _norm_dt(v):
 def add(section, summary, body, deadline=None, source=None,
         valid_from=None, recorded_at=None, status="active",
         allow_secret=False):
+    _require_text("section", section); _require_text("summary", summary)
+    _require_text("body", body)
     _check_secret(allow_secret, section, summary, body, source)
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
@@ -278,6 +333,7 @@ def update(i, summary, body, valid_from=None, allow_secret=False):
     A fact already closed (valid_to in the past) is not revived by update:
     add a new fact instead, or supersede a still-current one. A future
     valid_to (scheduled close) is kept as is."""
+    _require_id(i); _require_text("summary", summary); _require_text("body", body)
     _check_secret(allow_secret, summary, body)
     valid_from = _norm_dt(valid_from)
     c = conn(write=True)
@@ -294,6 +350,7 @@ def _update(c, i, summary, body, valid_from):
     now = _now()
     if old[5] is not None and old[5] <= now:
         c.rollback(); return False
+    _check_interval(valid_from or old[3], old[5])
     c.execute("INSERT INTO history(memory_id,section,summary,body,changed,valid_from,valid_to,recorded_at)"
               " VALUES(?,?,?,?,?,?,?,?)",
               (i, old[0], old[1], old[2], now, old[3], now, old[4]))
@@ -306,6 +363,7 @@ def _update(c, i, summary, body, valid_from):
 def close(i, valid_to=None):
     """End a fact without deleting it: it leaves the index and current
     search, and stays readable through `asof`."""
+    _require_id(i)
     end = _norm_dt(valid_to or _now()); now = _now()
     c = conn(write=True)
     try:
@@ -324,6 +382,8 @@ def supersede(old_id, section, summary, body, valid_from=None,
     """Close an old fact and add its replacement, linked as 'supersedes'.
     The old fact must exist and still be current: a missing or already
     closed old_id raises ValueError and creates nothing."""
+    _require_id(old_id); _require_text("section", section)
+    _require_text("summary", summary); _require_text("body", body)
     _check_secret(allow_secret, section, summary, body)
     valid_from = _norm_dt(valid_from)
     c = conn(write=True)
@@ -360,6 +420,7 @@ def _supersede(c, old_id, section, summary, body, valid_from):
 
 def relate(a, b, kind="supersedes"):
     """Link two existing facts without creating or closing either."""
+    _require_id(a); _require_id(b)
     if a == b:
         raise ValueError("self relation")
     if kind != "supersedes":
@@ -640,6 +701,7 @@ def search_hybrid(q, limit=10):
     return rows[:limit]
 
 def search(q, limit=10):
+    _require_text("query", q)
     """FTS results first (order unchanged), similar search fills the rest,
     so an FTS hit is not pushed out of the list. Whether that keeps the
     search test green is measured with search_test.tsv, not assumed."""
@@ -658,6 +720,7 @@ def search(q, limit=10):
         c.close()
 
 def get(i, record_use=False):
+    _require_id(i)
     if not record_use:
         c = _read_conn()
         try:
@@ -681,6 +744,7 @@ def get(i, record_use=False):
         c.close()
 
 def show(i):
+    _require_id(i)
     c = _read_conn()
     try:
         return c.execute(
@@ -712,6 +776,7 @@ def index(c=None):
             c.close()
 
 def set_status(i, status, source=None):
+    _require_id(i)
     if status not in ("active", "waiting", "done"):
         raise ValueError(f"bad status: {status}")
     _check_secret(False, source)
@@ -727,6 +792,7 @@ def set_status(i, status, source=None):
         c.close()
 
 def touch(i):
+    _require_id(i)
     c = conn(write=True)
     try:
         c.execute("UPDATE memories SET uses=uses+1,last_used=? WHERE id=?",
@@ -789,6 +855,7 @@ def reorg(c=None):
     return counts
 
 def search_logged(q, limit=10):
+    _require_text("query", q)
     c = _read_conn()
     try:
         rows = _search_fts(c, q, limit)
@@ -815,6 +882,87 @@ def search_logged(q, limit=10):
         finally:
             c.close()
     return rows
+
+def overdue_waiting():
+    """Waiting past deadline: reported for a decision, never completed
+    by the machine. Audit classification keeps these separate."""
+    c = _read_conn()
+    try:
+        return [r[0] for r in c.execute(
+            "SELECT id FROM memories WHERE status='waiting'"
+            " AND deadline IS NOT NULL AND deadline < ?"
+            " AND (valid_to IS NULL OR valid_to > ?) ORDER BY id",
+            (datetime.date.today().isoformat(), _now()))]
+    finally:
+        c.close()
+
+_EXPORT_FIELDS = ("id", "section", "summary", "body", "created", "updated",
+                  "deadline", "status", "source", "uses", "last_used",
+                  "valid_from", "valid_to", "recorded_at")
+def export_rows():
+    c = _read_conn()
+    try:
+        return [dict(zip(_EXPORT_FIELDS, r)) for r in c.execute(
+            f"SELECT {','.join(_EXPORT_FIELDS)} FROM memories ORDER BY id")]
+    finally:
+        c.close()
+
+def import_rows(rows, allow_secret=False):
+    """Import exported/existing memories preserving every field.
+    All rows are validated first and inserted in one transaction, so a
+    bad row imports nothing. An id is kept when free; otherwise a new
+    id is assigned. Returns [(old_id, new_id), ...] for reconciliation.
+    History/relations are not imported: keep the source database backup
+    for those, and re-link relations with relate() using the mapping."""
+    prepared = []
+    for n, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"import row {n} is not an object")
+        unknown = set(row) - set(_EXPORT_FIELDS)
+        if unknown:
+            raise ValueError(f"import row {n} has unknown fields: {sorted(unknown)}")
+        for f in ("section", "summary", "body"):
+            _require_text(f"import row {n} {f}", row.get(f))
+        status = row.get("status") or "active"
+        if status not in ("active", "waiting", "done"):
+            raise ValueError(f"import row {n} bad status: {status}")
+        _check_secret(allow_secret, row.get("section"), row.get("summary"),
+                      row.get("body"), row.get("source"))
+        dates = {f: _norm_dt(row.get(f)) for f in
+                 ("created", "updated", "deadline", "last_used",
+                  "valid_from", "valid_to", "recorded_at")}
+        _check_interval(dates["valid_from"], dates["valid_to"])
+        uses = row.get("uses") or 0
+        if not isinstance(uses, int) or isinstance(uses, bool) or uses < 0:
+            raise ValueError(f"import row {n} bad uses: {uses!r}")
+        old_id = row.get("id")
+        if old_id is not None:
+            _require_id(old_id)
+        prepared.append((old_id, row, status, dates, uses))
+    if len({p[0] for p in prepared if p[0] is not None}) != \
+            sum(1 for p in prepared if p[0] is not None):
+        raise ValueError("import rows have duplicate ids")
+    c = conn(write=True)
+    try:
+        taken = {r[0] for r in c.execute("SELECT id FROM memories")}
+        mapping = []
+        for old_id, row, status, dates, uses in prepared:
+            keep = old_id if old_id is not None and old_id not in taken else None
+            new_id = _insert(
+                c, row["section"], row["summary"], row["body"], _now(),
+                deadline=dates["deadline"], source=row.get("source"),
+                valid_from=dates["valid_from"],
+                recorded_at=dates["recorded_at"], status=status,
+                valid_to=dates["valid_to"], created=dates["created"],
+                updated=dates["updated"], uses=uses,
+                last_used=dates["last_used"], keep_id=keep)
+            taken.add(new_id)
+            mapping.append((old_id, new_id))
+        c.commit(); return mapping
+    except BaseException:
+        c.rollback(); raise
+    finally:
+        c.close()
 
 def misses():
     c = _read_conn()
@@ -904,6 +1052,25 @@ if __name__ == "__main__":
                 print(n, q)
         elif cmd == "reorg":
             print(reorg())
+        elif cmd == "waiting":
+            for i in overdue_waiting():
+                print(i)
+        elif cmd == "migrate":
+            print(f"migrated: {migrate()} memories")
+        elif cmd == "export":
+            text = "".join(json.dumps(r, ensure_ascii=False) + "\n"
+                           for r in export_rows())
+            if len(sys.argv) > 2:
+                pathlib.Path(sys.argv[2]).write_text(text, encoding="utf-8")
+            else:
+                sys.stdout.write(text)
+        elif cmd == "import":
+            rows = [json.loads(line) for line in
+                    pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
+                    if line.strip()]
+            for old_id, new_id in import_rows(
+                    rows, allow_secret="--allow-secret" in sys.argv[3:]):
+                print(f"{old_id}\t{new_id}")
         else:
             print(__doc__, file=sys.stderr); sys.exit(2)
     except IndexError:

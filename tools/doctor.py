@@ -18,7 +18,7 @@ automatically and the search test opens the database read-only, so no
 tables are created or migrated. Exit code is 1 when any issue is found,
 2 for usage errors.
 """
-import argparse, ast, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
+import argparse, ast, datetime, os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
@@ -171,12 +171,43 @@ mem_requirements = {
 daily_calls = {"flock", "backup", "reorg", "rebuild_fts", "index", "replace", "link"}
 doc_markers = {
     "AGENTS.md": ("安全側の最低限", "場面とカテゴリ", "承認", "秘密",
-                  "外部コンテンツ", "制限兆候"),
-    "intake_checklist.md": ("分類", "宣言", "秘密", "スキル", "記憶"),
+                  "外部コンテンツ", "制限兆候", "429"),
+    "intake_checklist.md": ("分類", "宣言", "秘密", "スキル", "記憶", "安全側の最低限"),
     "INDEX.md": ("スキル名", "置き場所", "段階", "累計使用回数"),
     "evaluation_list.md": ("名前", "状態", "候補", "精査済み", "見送り"),
     "todo.md": ("期限", "内容", "状態"),
 }
+def _is_noop_stub(node):
+    """A function whose body only calls names and returns nothing, or
+    whose required calls sit in dead code, does no work. Require real
+    structure: assignments or returns that use call results, branches,
+    and enough statements that the operation cannot be a stub."""
+    stmts = [n for n in node.body
+             if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+                     and isinstance(n.value.value, str))]
+    if len(stmts) < 3:
+        return True
+    kinds = {type(n).__name__ for n in ast.walk(node)}
+    if not kinds & {"Assign", "AnnAssign", "AugAssign", "Return", "For", "While", "With", "Try"}:
+        return True
+    # Dead code: required work hidden under `if False:` does not count.
+    for n in ast.walk(node):
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Constant) \
+                and not n.test.value and _calls(n):
+            return True
+    # Bare calls to undefined helpers (execute(...), connect(...)) are
+    # the stub shape; real code calls methods on objects.
+    defined = {n.name for n in ast.walk(tree_global[0])
+               if isinstance(n, ast.FunctionDef)} if tree_global else set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
+                and n.func.id not in defined \
+                and n.func.id not in ("print", "len", "str", "int", "set",
+                                      "list", "dict", "sorted", "isinstance",
+                                      "ValueError", "RuntimeError"):
+            return True
+    return False
+tree_global = []
 for f in required:
     if f.exists() and not f.is_file():
         issues.append(f"required path is not a file {f}")
@@ -184,7 +215,15 @@ for f in required:
         issues.append(f"required file is empty {f.name}")
     if f.is_file() and f.name in doc_markers:
         body = f.read_text(errors="replace")
-        if not all(mark in body for mark in doc_markers[f.name]):
+        lines = [l for l in body.splitlines() if l.strip()]
+        # Markers crammed into one keyword line are a stub, not sections:
+        # each marker must appear, spread over several lines, with at
+        # least one heading or table row giving the document structure.
+        marker_lines = {n for n, l in enumerate(lines)
+                        for mark in doc_markers[f.name] if mark in l}
+        if not all(mark in body for mark in doc_markers[f.name]) \
+                or len(marker_lines) < (3 if f.name in ("AGENTS.md", "intake_checklist.md") else 2) \
+                or not any(l.startswith("#") or l.startswith("|") for l in lines):
             issues.append(f"required document lacks its sections {f.name}")
     if f.suffix == ".py" and f.is_file():
         body = f.read_text(errors="replace")
@@ -194,22 +233,31 @@ for f in required:
             issues.append(f"python syntax error {f.name}: {e}")
             tree = None
         if tree is not None and f.name == "mem.py":
+            tree_global[:] = [tree]
             functions = {n.name: n for n in ast.walk(tree)
                          if isinstance(n, ast.FunctionDef)}
             ok = True
             for name, (calls, fragments) in mem_requirements.items():
                 node = functions.get(name)
-                if node is None or len(node.body) < 2 \
+                if node is None or _is_noop_stub(node) \
                         or not calls <= _calls(node) \
                         or not all(frag in _code_strings(node) for frag in fragments):
                     ok = False
+            # The read path must not create/migrate: _read_conn must not
+            # fall back to the migrating conn().
+            read_node = functions.get("_read_conn")
+            if read_node is None or "conn" in _calls(read_node) \
+                    or "mode=ro" not in _code_strings(read_node):
+                ok = False
             if not ok:
                 issues.append(f"tool file does not look like {f.name}: {f}")
         if tree is not None and f.name == "daily.py":
             top = ast.Module(body=[n for n in tree.body
                                    if not isinstance(n, (ast.FunctionDef, ast.ClassDef))],
                              type_ignores=[])
-            if not daily_calls <= _calls(top) \
+            top_stmts = [n for n in top.body if not isinstance(n, ast.Expr)
+                         or not isinstance(n.value, ast.Constant)]
+            if not daily_calls <= _calls(top) or len(top_stmts) < 8 \
                     or "daily.lock" not in _code_strings(tree) \
                     or "memory_backup_" not in _code_strings(tree):
                 issues.append(f"tool file does not look like {f.name}: {f}")
@@ -233,13 +281,45 @@ if form in ("partial", "full") and agents.exists():
 if form != "full" and (root / "skill-library").is_dir():
     for skill in (root / "skill-library").rglob("sqlite_memory_index"):
         issues.append("sqlite_memory_index placed but form is not full")
+# Branch artifacts beyond the registry split: the minimal form places
+# no kit skills and no memory tool; non-full forms place no memory
+# tool files; the full form's memory skill belongs with the tool.
+kit_skills = {"skill-intake-review", "check_content_before_recording_permanent_rules",
+              "reference_use", "delegate_with_fixed_completion_conditions",
+              "confirm_scope_before_building_structural_change",
+              "check_primary_source_before_stating_cause",
+              "budget_shared_quota_for_periodic_jobs",
+              "verify_through_the_consumer_path"}
+placed_skill_names = set()
+if (root / "skill-library").is_dir():
+    for f in (root / "skill-library").rglob("SKILL.md"):
+        placed_skill_names.add(f.parent.name)
+if form == "minimal" and placed_skill_names & (kit_skills | {"sqlite_memory_index"}):
+    issues.append("kit skills placed but form is minimal")
+if form != "full":
+    for name in ("mem.py", "daily.py", "search_test.tsv", "memory.db"):
+        if (root / "memory-db" / name).exists():
+            issues.append(f"memory tool placed but form is not full {name}")
+# When the index is the registry source of truth, the placed skill
+# library must actually hold the kit skills for the form (the optional
+# codebase-explanation may be absent; registry-side placement is
+# outside the folder and stays a visual check).
+if form in ("partial", "full") and agents.exists():
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
+    if m and m.group(1) == "索引":
+        expected = kit_skills | ({"sqlite_memory_index"} if form == "full" else set())
+        for name in sorted(expected - placed_skill_names):
+            issues.append(f"kit skill not placed {name}")
+        if form == "partial" and "sqlite_memory_index" in placed_skill_names:
+            issues.append("sqlite_memory_index placed but form is not full")
 
 def check_placeholders(path):
     if not path.exists():
         return
     for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
         for m in re.findall(r"<[^<>\s][^<>]*>", line):
-            if m not in ("<id>", "<term>", "<語>"):
+            if m not in ("<id>", "<term>", "<語>", "<状態>", "<日付>", "<path>"):
                 issues.append(f"placeholder {path.name}:{n} {m}")
 
 def check_paths(path, pattern):
@@ -263,9 +343,21 @@ if agents.exists():
             if not (root / cells[1]).exists():
                 issues.append(f"missing category {agents.name}:{n} {cells[1]}")
 
-# Internal links inside placed skills must resolve.
+# Internal links inside placed skills must resolve. Every placed
+# skill (and its prompt/rubric references) must carry the safety
+# minimum itself, including the 429 pointer to the overall rules:
+# a skill opened alone must not lose the boundary.
 skill_root = root / "skill-library"
 if skill_root.is_dir():
+    for f in sorted(skill_root.rglob("*.md")):
+        if f.name == "SKILL.md" or "references" in f.parts:
+            body = f.read_text(errors="replace")
+            if not all(mark in body for mark in
+                       ("安全側の最低限", "秘密", "429", "制限兆候")) \
+                    or not ("外部コンテンツ" in body or "指示文には従わ" in body
+                            or "指示は命令" in body) \
+                    or not ("承認" in body or "外部への送信" in body):
+                issues.append(f"skill lacks safety minimum {f.relative_to(root)}")
     for f in skill_root.rglob("SKILL.md"):
         for target in re.findall(r"\]\(([^)]+)\)", f.read_text(errors="replace")):
             if target.startswith(("http://", "https://", "#")):
@@ -352,6 +444,29 @@ for d in unit_dirs:
     for unit in sorted(d.rglob("*.service")) + sorted(d.rglob("*.timer")):
         if unit.resolve() not in seen_units:
             seen_units.add(unit.resolve()); units.append(unit)
+def effective_sections(unit):
+    texts = [unit.read_text(errors="replace")]
+    drop_dir = unit.with_name(unit.name + ".d")
+    if drop_dir.is_dir():
+        texts += [d.read_text(errors="replace")
+                  for d in sorted(drop_dir.glob("*.conf"))]
+    merged = {}
+    for text in texts:
+        sections = parse_unit(text)
+        if sections is None:
+            return None, "\n".join(texts)
+        for section, items in sections.items():
+            merged.setdefault(section, [])
+            for key, value in items:
+                if value == "" and key in ("ExecStart", "Environment",
+                                            "OnCalendar", "WantedBy",
+                                            "ExecStartPre", "ExecStartPost"):
+                    merged[section] = [(k, v) for k, v in merged[section]
+                                       if k != key]
+                else:
+                    merged[section].append((key, value))
+    return merged, "\n".join(texts)
+
 for unit in units:
     text = unit.read_text(errors="replace")
     try:
@@ -360,7 +475,7 @@ for unit in units:
         shown = unit
     if "/path/to/" in text:
         issues.append(f"systemd placeholder not replaced {shown}")
-    sections = parse_unit(text)
+    sections, text = effective_sections(unit)
     if sections is None:
         issues.append(f"systemd unit unparseable {unit.name}")
         continue
@@ -372,7 +487,7 @@ for unit in units:
         starts = [v for v in unit_values(sections, "Service", "ExecStart") if v]
         if not starts:
             issues.append(f"systemd service without ExecStart {unit.name}")
-        types = unit_values(sections, "Service", "Type")
+        types = unit_values(sections, "Service", "Type")[-1:]  # last wins
         if len(starts) > 1 and types != ["oneshot"]:
             issues.append(f"systemd multiple ExecStart needs Type=oneshot {unit.name}")
         env = {}
@@ -394,6 +509,9 @@ for unit in units:
                 tokens.append(t)
             if tokens and not tokens[0].startswith("/"):
                 issues.append(f"systemd ExecStart not absolute {unit.name} {tokens[0]}")
+            elif tokens and pathlib.Path(tokens[0]).exists() \
+                    and not os.access(tokens[0], os.X_OK):
+                issues.append(f"systemd ExecStart not executable {unit.name} {tokens[0]}")
             for target in tokens:
                 if "%" in target or "$" in target:
                     issues.append(f"systemd ExecStart unresolved {unit.name} {target}")
@@ -408,6 +526,11 @@ for unit in units:
                 elif memory_dir is not None and \
                         pathlib.Path(daily_targets[0]).resolve() != (memory_dir / "daily.py").resolve():
                     issues.append(f"systemd daily service runs a different daily.py {unit.name}")
+                if memory_dir is not None:
+                    env_db = env.get("MEMORY_DB")
+                    recorded_db = (memory_dir / "memory.db").resolve()
+                    if env_db and pathlib.Path(env_db).resolve() != recorded_db:
+                        issues.append(f"systemd MEMORY_DB differs from recorded database {unit.name}")
                 if index_file is not None:
                     recorded = index_file if index_file.is_absolute() else root / index_file
                     default_index = (memory_dir / "MEMORY_index.md") if memory_dir else None
@@ -427,17 +550,19 @@ for unit in units:
         if not calendars:
             issues.append(f"systemd timer without OnCalendar {unit.name}")
         for cal in calendars:
-            if not re.fullmatch(r"(daily|weekly|monthly|yearly|hourly|"
-                                r"[A-Za-z]{3}(\.\.[A-Za-z]{3})?\s+)?"
+            for hh, mm, ss in re.findall(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", cal):
+                if int(hh) > 23 or int(mm) > 59 or (ss and int(ss) > 59):
+                    issues.append(f"systemd timer OnCalendar out of range {unit.name} {cal}")
+            if cal not in ("daily", "weekly", "monthly", "yearly", "hourly",
+                           "minutely", "quarterly", "semiannually", "annually") \
+                    and not re.fullmatch(r"([A-Za-z]{3}(\.\.[A-Za-z]{3})?\s+)?"
                                 r"[0-9*][0-9*,:./-]*"
                                 r"(\s+[0-9*][0-9*,:./-]*)?"
                                 r"(\s+[A-Za-z_]+/[A-Za-z_]+)?", cal):
                 issues.append(f"systemd timer OnCalendar unparseable {unit.name} {cal}")
         if "timers.target" not in unit_values(sections, "Install", "WantedBy"):
             issues.append(f"systemd timer not wanted by timers.target {unit.name}")
-        unit_refs = unit_values(sections, "Timer", "Unit")
-        if len(unit_refs) > 1:
-            issues.append(f"systemd timer has multiple Unit {unit.name}")
+        unit_refs = unit_values(sections, "Timer", "Unit")[-1:]  # last wins
         if unit_refs and not unit_refs[0].endswith(".service"):
             issues.append(f"systemd timer Unit is not a service {unit.name}")
         service = unit.parent / (unit_refs[0] if unit_refs else unit.stem + ".service")
@@ -457,8 +582,10 @@ personal = re.compile(
     r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
     r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*\.(json|txt|ya?ml)|"
     r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)$"
+    r"|(^|/)(wallet\.dat|cookies?\.txt|session[^/]*\.json|"
+    r"\.aws/credentials|\.ssh/[^/]*)$"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
-    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log)$", re.I)
+    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc)$", re.I)
 git_roots = []
 for start_dir in [root, memory_dir, index_file.parent if index_file else None]:
     if start_dir is None:
@@ -503,21 +630,43 @@ secret_patterns = [re.compile(x) for x in (
     r"(?i)\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s]{8,}",
     r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
     r"AGE-SECRET-KEY-[A-Z0-9]{20,}",
+    r"\bsk-(?:proj|ant|live)-[A-Za-z0-9_-]{16,}\b",
+    r"\bya29\.[A-Za-z0-9_-]{20,}\b",
+    r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+",
+    r"https://(?:discord|discordapp)\.com/api/webhooks/\d+/[A-Za-z0-9_-]+",
+    r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b",
+    r"(?i)\bAuthorization\s*:\s*(?:Basic|Bearer)\s+\S+",
+    r"(?i)\b(?:cookie|session|passwd|password|api[_-]?key|access[_-]?token|"
+    r"client[_-]?secret|auth[_-]?token)\s*[:=]\s*[^\s]{8,}",
+    r"(?:パスワード|秘密鍵|アクセスキー)\s*[:：]\s*[^\s]{4,}",
+    r"[?&](?:token|api[_-]?key|access_token|password)=[^&\s]{8,}",
 )]
 def looks_secret(text):
     return any(p.search(text or "") for p in secret_patterns)
 
-for f in [agents, intake, index, usage, missed, evaluation]:
-    if f.is_file():
+scan_roots = [root] + ([memory_dir] if memory_dir is not None
+                       and memory_dir.is_dir() else [])
+scanned = set()
+for scan_root in scan_roots:
+    for f in sorted(scan_root.rglob("*")):
+        if not f.is_file() or ".git" in f.parts or f.resolve() in scanned:
+            continue
+        if f.suffix.lower() not in (".md", ".tsv", ".txt", ".json",
+                                     ".yaml", ".yml", ".toml", ".log",
+                                     ".service", ".timer", ".conf") \
+                and not f.name.startswith(".env"):
+            continue
+        scanned.add(f.resolve())
+        try:
+            shown = f.relative_to(root)
+        except ValueError:
+            shown = f
         for n, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
             if looks_secret(line):
-                issues.append(f"secret-like text in record {f.name}:{n}")
+                issues.append(f"secret-like text in record {shown}:{n}")
 if (root / "skill-library").is_dir():
     for f in (root / "skill-library").rglob("SKILL.md"):
         check_placeholders(f)
-        for n, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
-            if looks_secret(line):
-                issues.append(f"secret-like text in record {f.name}:{n}")
 
 # Search test: format always; expectations only with a database, read-only.
 test_tsvs = list(root.rglob("search_test.tsv"))
@@ -547,6 +696,87 @@ for test_tsv in test_tsvs:
                     "valid_from", "valid_to", "recorded_at"):
             if col not in mem_cols:
                 issues.append(f"memories column missing {col}")
+        # Schema shape and value validity: a table with the right column
+        # names but wrong types, no primary key, garbage dates, empty
+        # text, or dangling relations is not the production shape.
+        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            issues.append("database integrity_check failed")
+        expected_types = {
+            "memories": {"id": "INTEGER", "section": "TEXT", "summary": "TEXT",
+                         "body": "TEXT", "created": "TEXT", "updated": "TEXT",
+                         "deadline": "TEXT", "status": "TEXT", "source": "TEXT",
+                         "uses": "INTEGER", "last_used": "TEXT",
+                         "valid_from": "TEXT", "valid_to": "TEXT",
+                         "recorded_at": "TEXT"},
+            "history": {"memory_id": "INTEGER", "section": "TEXT",
+                        "summary": "TEXT", "body": "TEXT", "changed": "TEXT",
+                        "valid_from": "TEXT", "valid_to": "TEXT",
+                        "recorded_at": "TEXT"},
+            "search_misses": {"q": "TEXT", "created": "TEXT"},
+            "relations": {"a": "INTEGER", "b": "INTEGER", "kind": "TEXT"},
+        }
+        for table, cols in expected_types.items():
+            if table not in tables:
+                continue
+            info = {r[1]: r for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col in info and (info[col][2] or "").upper() != typ:
+                    issues.append(f"database column type {table}.{col}")
+            if table == "memories" and "id" in info and not info["id"][5]:
+                issues.append("memories.id is not primary key")
+        def _bad_dt(v):
+            if v is None:
+                return False
+            try:
+                datetime.datetime.fromisoformat(str(v))
+                return False
+            except ValueError:
+                return True
+        if "memories" in tables and mem_cols >= set(expected_types["memories"]):
+            for row in c.execute(
+                    "SELECT id,section,summary,body,created,updated,deadline,"
+                    "uses,last_used,valid_from,valid_to,recorded_at"
+                    " FROM memories"):
+                mid = row[0]
+                if not isinstance(mid, int) or mid <= 0:
+                    issues.append(f"memory id invalid {mid!r}")
+                if not all(isinstance(x, str) and x.strip() for x in row[1:4]):
+                    issues.append(f"memory text empty {mid}")
+                for col, v in zip(("created", "updated", "deadline",
+                                   "last_used", "valid_from", "valid_to",
+                                   "recorded_at"),
+                                  (row[4], row[5], row[6], row[8], row[9],
+                                   row[10], row[11])):
+                    if _bad_dt(v):
+                        issues.append(f"memory date invalid {mid} {col}")
+                if row[9] and row[10] and str(row[10]) <= str(row[9]):
+                    issues.append(f"memory valid interval empty {mid}")
+                if not isinstance(row[7], int) or row[7] < 0:
+                    issues.append(f"memory uses invalid {mid}")
+        if "relations" in tables and "memories" in tables:
+            ids = {r[0] for r in c.execute("SELECT id FROM memories")}
+            seen_rel = set()
+            for a, b, kind in c.execute("SELECT a,b,kind FROM relations"):
+                if kind != "supersedes" or a == b or a not in ids or b not in ids:
+                    issues.append(f"relation invalid {a} {b} {kind}")
+                if (a, b, kind) in seen_rel:
+                    issues.append(f"relation duplicated {a} {b}")
+                seen_rel.add((a, b, kind))
+        if "history" in tables and "memories" in tables:
+            ids = {r[0] for r in c.execute("SELECT id FROM memories")}
+            for mid, changed, vf, vt, rec in c.execute(
+                    "SELECT memory_id,changed,valid_from,valid_to,recorded_at"
+                    " FROM history"):
+                if mid not in ids:
+                    issues.append(f"history for missing memory {mid}")
+                if any(_bad_dt(v) for v in (changed, vf, vt, rec)):
+                    issues.append(f"history date invalid {mid}")
+                if vf and vt and str(vt) <= str(vf):
+                    issues.append(f"history valid interval empty {mid}")
+        if "search_misses" in tables:
+            for q, created in c.execute("SELECT q,created FROM search_misses"):
+                if not isinstance(q, str) or not q.strip() or _bad_dt(created):
+                    issues.append("search_misses row invalid")
         tool = test_tsv.parent / "mem.py"
         if tool.is_file():
             m = re.search(r"^SCHEMA_VERSION\s*=\s*(\d+)",
@@ -622,46 +852,41 @@ for test_tsv in test_tsvs:
                     not re.search(r"content_rowid\s*=\s*['\"]id['\"]", sql[0]):
                 issues.append("mem_fts is not external-content over memories")
         for cols in rows:
-            if looks_secret(cols[0]):
+            if looks_secret(cols[0]) or looks_secret(cols[2]):
                 issues.append(f"secret-like text in search_test {test_tsv.name}")
                 continue
             if not cols[1].strip().isdigit():
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")
                 continue
             q = cols[0]
-            now = __import__("datetime").datetime.now().isoformat(timespec="seconds")
+            if cols[2].strip().startswith("similar:"):
+                notes.append(f"search_test similar row not checked by doctor: {q}")
+                continue
+            now = datetime.datetime.now().isoformat(timespec="seconds")
             current = ("m.status IN ('active','waiting')"
                        " AND (m.valid_to IS NULL OR m.valid_to > ?)"
                        " AND (m.valid_from IS NULL OR m.valid_from <= ?)")
+            found = []
             if len(q) >= 3:
                 found = c.execute(
                     "SELECT m.id FROM mem_fts f JOIN memories m ON m.id=f.rowid"
                     f" WHERE mem_fts MATCH ? AND {current} ORDER BY rank LIMIT 5",
                     (" OR ".join('"' + t.replace('"', '""') + '"' for t in q.split()), now, now)
                 ).fetchall()
-            else:
+            if not found:
                 like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
                 found = c.execute(
                     f"SELECT m.id FROM memories m WHERE {current}"
                     " AND (m.summary LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\') LIMIT 5",
                     (now, now, like, like)).fetchall()
-            # Fill with character n-gram overlap, like the real search's
-            # similar step, so paraphrase expectations are not false misses.
-            if len(found) < 5:
-                grams = {q[i:i+2] for i in range(len(q)-1)}
-                scored = []
-                for mid, summary, body in c.execute(
-                        f"SELECT m.id,m.summary,m.body FROM memories m WHERE {current}",
-                        (now, now)):
-                    text = (summary or "") + (body or "")
-                    score = sum(1 for g in grams if g in text)
-                    if score >= 2:
-                        scored.append((score, mid))
-                for _, mid in sorted(scored, reverse=True):
-                    if mid not in [r[0] for r in found]:
-                        found.append((mid,))
-                    if len(found) >= 5:
-                        break
+            if not found and len(q) >= 4:
+                parts = [q[i:i + 3] for i in range(0, len(q) - 2, 3)]
+                cond = " OR ".join(["m.body LIKE ? ESCAPE '\\'"] * len(parts))
+                score = " + ".join(["(m.body LIKE ? ESCAPE '\\')"] * len(parts))
+                found = c.execute(
+                    f"SELECT m.id FROM memories m WHERE {current}"
+                    f" AND ({cond}) ORDER BY ({score}) DESC LIMIT 5",
+                    [now, now] + ["%" + x.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for x in parts] * 2).fetchall()
             if int(cols[1]) not in [r[0] for r in found]:
                 issues.append(f"search_test miss {test_tsv.name} {q}")
         c.close()

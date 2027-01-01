@@ -114,6 +114,7 @@ lc.execute("INSERT INTO search_misses(q, at) VALUES(?, ?)",
            ("旧形式の空振り", "2026-01-01 00:00:00"))
 lc.commit(); lc.close()
 mem.DB = legacy_db
+mem.migrate()  # explicit: a read must not migrate by itself
 mem.search_logged("旧形式でも記録できる空振りxyz")
 legacy_rows = mem.conn().execute(
     "SELECT q, created FROM search_misses ORDER BY q").fetchall()
@@ -194,6 +195,7 @@ lc.execute("CREATE TABLE history(id INTEGER, body TEXT, at TEXT)")
 lc.execute("INSERT INTO history VALUES(1,'書き換え前の本文','2026-01-02T00:00:00')")
 lc.commit(); lc.close()
 mem.DB = legacy2
+mem.migrate()
 checks.append(("legacy history migrates and FTS retrofits",
                1 in [r[0] for r in mem.search_fts("旧形式の本文")]
                and mem.conn().execute("SELECT memory_id, summary, recorded_at, valid_from, valid_to FROM history").fetchone()
@@ -210,7 +212,8 @@ lc = sqlite3.connect(legacy2)
 lc.execute("INSERT INTO memories(id,section,summary,body,created,updated,status,uses)"
            " VALUES(2,'事実','未索引の要約','未索引の独特本文','2026-01-03T00:00:00','2026-01-03T00:00:00','active',0)")
 lc.commit(); lc.close()
-checks.append(("unindexed row is retrofitted on open",
+mem.migrate()  # explicit retrofit, not a read side effect
+checks.append(("unindexed row is retrofitted on migrate",
                2 in [r[0] for r in mem.search_fts("未索引の独特本文")]))
 # Reads do not need a writable database file once the schema is current.
 import os as _os
@@ -223,7 +226,7 @@ checks.append(("search works on a read-only database file", readonly_ok))
 # Empty database: pure FTS measurement returns empty, not an error.
 empty_db = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 mem.DB = empty_db
-mem.conn().close()
+mem.migrate()
 checks.append(("search_fts_only on empty db returns empty",
                mem.search_fts_only("検索語彙") == []))
 
@@ -238,6 +241,7 @@ lc.execute("INSERT INTO history VALUES(1,'第一版の本文','2026-01-02T00:00:
 lc.execute("INSERT INTO history VALUES(1,'第二版の本文','2026-01-03T00:00:00')")
 lc.commit(); lc.close()
 mem.DB = legacy3
+mem.migrate()
 periods = [("2026-01-01T12:00:00", "第一版の本文"),
            ("2026-01-02T12:00:00", "第二版の本文"),
            ("2026-01-03T12:00:00", "第三版の本文")]
@@ -353,6 +357,84 @@ r = subprocess.run([sys.executable, str(daily2 / "daily.py")], env=env2,
                    capture_output=True, text=True)
 checks.append(("leftover daily lock file does not wedge next run",
                r.returncode == 0))
+
+
+# --- Latest review invariants, in breaking form. ---
+# Pure reads never create or migrate the database.
+missing_db = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+mem.DB = missing_db
+try:
+    mem.search_fts("何か検索")
+    read_create_ok = False
+except ValueError:
+    read_create_ok = True
+checks.append(("read does not create database",
+               read_create_ok and not missing_db.exists()))
+legacy4 = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+lc = sqlite3.connect(legacy4)
+lc.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY, section TEXT, summary TEXT, body TEXT, created TEXT, updated TEXT, deadline TEXT, status TEXT, source TEXT, uses INTEGER, last_used TEXT)")
+lc.execute("INSERT INTO memories VALUES(1,'事実','旧要約','旧本文','2026-01-01T00:00:00','2026-01-01T00:00:00',NULL,'active',NULL,0,NULL)")
+lc.commit(); lc.close()
+before_bytes = legacy4.read_bytes()
+mem.DB = legacy4
+try:
+    mem.index()
+    read_migrate_ok = False
+except ValueError:
+    read_migrate_ok = True
+checks.append(("read does not migrate database",
+               read_migrate_ok and legacy4.read_bytes() == before_bytes))
+mem.migrate()
+checks.append(("explicit migrate then read works",
+               [r[0] for r in mem.index()] == [1]))
+# Value validity at the entrance.
+for bad in (lambda: mem.add("", "要約", "本文"),
+            lambda: mem.add("事実", "", "本文"),
+            lambda: mem.add("事実", "要約", "本文", deadline="not-a-date"),
+            lambda: mem.add("事実", "要約", "本文", valid_from="2026-02-01",
+                            recorded_at="bad"),
+            lambda: mem.get(0),
+            lambda: mem.search("  ")):
+    try:
+        bad(); value_ok = False
+    except ValueError:
+        value_ok = True
+    if not value_ok:
+        break
+checks.append(("invalid values refused at entrance", value_ok))
+# Export/import round trip preserves fields and waiting; a bad row
+# imports nothing; id mapping is returned.
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+src_wait = mem.add("進行中", "移行待ち", "移行本文", deadline="2000-01-01",
+                   status="waiting", source="本人")
+rows = mem.export_rows()
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+mapping = mem.import_rows(rows)
+imported = mem.show(mapping[0][1])
+checks.append(("export/import preserves waiting and fields",
+               mapping[0][0] == src_wait and imported[7] == "waiting"
+               and imported[8] is not None
+               and mem.overdue_waiting() == [mapping[0][1]]))
+try:
+    mem.import_rows([{"section": "事実", "summary": "良い行", "body": "本文"},
+                     {"section": "事実", "summary": "", "body": "本文"}])
+    import_atomic_ok = False
+except ValueError:
+    import_atomic_ok = True
+checks.append(("import with a bad row imports nothing",
+               import_atomic_ok
+               and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
+# Secret shapes beyond the old list are refused at the entrance.
+for shape in ("sk-proj-" + "A" * 24, "パスワード：hunter2secret",
+              "https://example.com/?token=" + "A" * 16):
+    try:
+        mem.add("事実", "秘密の形", shape)
+        shape_ok = False
+    except ValueError:
+        shape_ok = True
+    if not shape_ok:
+        break
+checks.append(("expanded secret shapes refused", shape_ok))
 
 
 for name, ok in checks:
