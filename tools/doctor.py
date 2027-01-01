@@ -109,9 +109,14 @@ if agents.is_file():
         issues.append("memory source not recorded in AGENTS.md")
     elif _source != expected_source:
         issues.append(f"memory source {_source} does not match form {form}")
-    if form != "full" and memory_dir is not None:
+    # The three full-only record fields must be deleted in the other
+    # forms, not left as unreplaced placeholders or restated in the
+    # body: presence of the field itself is the contradiction,
+    # whatever its value parses to.
+    _agents_all = agents.read_text(errors="replace").replace(":", "：")
+    if form != "full" and "記憶ツールの置き場所：" in _agents_all:
         issues.append("memory tool folder recorded but form is not full")
-    if form != "full" and index_file is not None:
+    if form != "full" and "記憶目次の置き場所：" in _agents_all:
         issues.append("memory index recorded but form is not full")
     if form == "full" and index_file is None:
         issues.append("memory index location not recorded in AGENTS.md")
@@ -122,7 +127,7 @@ if agents.is_file():
             issues.append(f"invalid daily wiring: {wiring}")
         elif wiring == "既存の定期実行":
             unverified.append("daily wiring unverified (未確認): existing scheduler")
-    elif wiring is not None:
+    elif "記憶の日次処理の配線：" in _agents_all:
         issues.append("daily wiring recorded but form is not full")
 if recorded_form is None and agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
@@ -566,6 +571,20 @@ if agents.is_file():
                 if f.parent.resolve() != (root / "skill-library").resolve():
                     issues.append("index-side record placed outside "
                                   f"skill-library {f.relative_to(root)}")
+# When the index is the source of truth, kit skills have one home
+# (skill-library/): a second copy elsewhere drifts from the indexed
+# one, the same double-holding the index-side records check flags.
+if agents.is_file():
+    _hdr = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    if header_token(_hdr, "スキル登録の正本") == "索引":
+        for f in sorted(root.rglob("SKILL.md")):
+            if ".git" in f.parts:
+                continue
+            if f.parent.name in kit_skills | {"sqlite_memory_index",
+                                               "codebase-explanation"} \
+                    and (root / "skill-library") not in f.parents:
+                issues.append("kit skill placed outside skill-library "
+                              f"{f.relative_to(root)}")
 # When the index is the registry source of truth, the placed skill
 # library must actually hold the kit skills for the form (the optional
 # codebase-explanation may be absent; registry-side placement is
@@ -632,11 +651,22 @@ for f in (agents, intake, index):
 check_paths(index, r"`([^`]+/SKILL\.md)`")
 check_paths(index, r"\|\s*([A-Za-z0-9_./-]+/SKILL\.md)\s*\|")
 if agents.is_file():
+    _category_rows = 0
     for n, line in enumerate(agents.read_text(errors="replace").splitlines(), 1):
         cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
-        if len(cells) >= 3 and cells[1].endswith(".md") and "<" not in cells[1]:
-            if not (root / cells[1]).exists():
+        if len(cells) >= 3 and "<" not in cells[1] \
+                and cells[1].endswith(".md"):
+            _category_rows += 1
+            if not (root / cells[1]).exists() \
+                    and not pathlib.Path(cells[1]).exists():
                 issues.append(f"missing category {agents.name}:{n} {cells[1]}")
+    if not _category_rows:
+        # Every form places category files and the correspondence
+        # table that opens them; a table with no category row (or
+        # only the unreplaced placeholder row) is a placement gap,
+        # not a variant doctor passes.
+        issues.append("category correspondence table has no "
+                      "category file rows")
 
 # Placed skills: internal links must resolve, frontmatter name must
 # match the folder and carry a description (the description's source
@@ -673,6 +703,21 @@ for f in sorted(root.rglob("SKILL.md")):
                               / "SKILL.md", "kit skill",
                               substitutions=(("<memory-db>", variants),)) is True:
                 identity_ok_paths.add(f.resolve())
+            # Reference files carry part of the skill (the safety
+            # wording lives there for codebase-explanation): they
+            # match the originals too, not only SKILL.md.
+            _ref_originals = kit_dir.parent / "skills" / f.parent.name \
+                / "references"
+            if _ref_originals.is_dir():
+                for _ref in sorted(_ref_originals.glob("*.md")):
+                    _placed_ref = f.parent / "references" / _ref.name
+                    if not _placed_ref.is_file():
+                        issues.append("kit skill reference missing "
+                                      f"{f.parent.name}/references/"
+                                      f"{_ref.name}")
+                    elif check_identity(_placed_ref, _ref,
+                                        "kit skill reference") is True:
+                        identity_ok_paths.add(_placed_ref.resolve())
         for target in re.findall(r"\]\(([^)]+)\)", body):
             if target.startswith(("http://", "https://", "#")):
                 continue
@@ -835,7 +880,7 @@ personal = re.compile(
     r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*|"
     r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)$"
     r"|(^|/)(wallet\.dat|cookies?[^/]*|session[^/]*|"
-    r"\.aws/[^/]*|\.ssh/[^/]*)$"
+    r"\.aws/.*|\.ssh/.*)$"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
     r"sqlite-journal|sqlite3-wal|sqlite3-shm|sqlite3-journal|"
     r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)$"
@@ -917,23 +962,36 @@ for git_root in git_roots:
     # index/todo files themselves wherever they sit.
     _scope_dirs = [d for d in (root, memory_dir, log_dir)
                    if d is not None]
+    def _lexical(path):
+        return pathlib.Path(os.path.abspath(path))
+    def _same_file(name, recorded):
+        # The git-listed name is the record's place in the repository:
+        # a symlink there is the record itself, so resolving it to a
+        # target outside the scope must not exempt it. Lexical
+        # equality decides; resolved equality only bridges a scope
+        # recorded through a symlinked folder for a non-symlink file.
+        target = git_root / name
+        if _lexical(target) == _lexical(recorded):
+            return True
+        return not target.is_symlink() \
+            and target.resolve() == recorded.resolve()
     def _in_scope(name):
         target = git_root / name
         for d in _scope_dirs:
             try:
-                target.resolve().relative_to(d.resolve())
+                _lexical(target).relative_to(_lexical(d))
                 return True
-            except (ValueError, OSError):
-                continue
-        for target_file in (index_file, todo_path, log_file):
-            if target_file is not None:
+            except ValueError:
+                pass
+            if not target.is_symlink():
                 try:
-                    if name == target_file.resolve().relative_to(
-                            git_root.resolve()).as_posix():
-                        return True
-                except ValueError:
-                    pass
-        return False
+                    target.resolve().relative_to(d.resolve())
+                    return True
+                except (ValueError, OSError):
+                    continue
+        return any(_same_file(name, target_file)
+                   for target_file in (index_file, todo_path, log_file)
+                   if target_file is not None)
     def is_personal(name):
         if not _in_scope(name):
             return False
@@ -944,32 +1002,26 @@ for git_root in git_roots:
         for placed_patterns in (root / "secret_patterns.txt",
                                 (memory_dir / "secret_patterns.txt")
                                 if memory_dir is not None else None):
-            if placed_patterns is not None:
-                try:
-                    if name == placed_patterns.resolve().relative_to(
-                            git_root.resolve()).as_posix():
-                        return False
-                except ValueError:
-                    pass
+            if placed_patterns is not None \
+                    and _same_file(name, placed_patterns):
+                return False
         if personal.search(name):
             return True
-        for target in (index_file, todo_path, log_file):
-            if target is not None:
+        if any(_same_file(name, target)
+               for target in (index_file, todo_path, log_file)
+               if target is not None):
+            return True
+        if log_dir is not None and log_dir.is_dir() \
+                and not name.endswith("/.gitkeep"):
+            target = git_root / name
+            for base, cand in ((_lexical(log_dir), _lexical(target)),
+                               (log_dir.resolve(), target.resolve())):
                 try:
-                    if name == target.resolve().relative_to(
-                            git_root.resolve()).as_posix():
+                    cand.relative_to(base)
+                    if cand != base:
                         return True
                 except ValueError:
-                    pass
-        if log_dir is not None and log_dir.is_dir():
-            try:
-                rel = log_dir.resolve().relative_to(
-                    git_root.resolve()).as_posix()
-                if name.startswith(rel + "/") \
-                        and not name.endswith("/.gitkeep"):
-                    return True
-            except ValueError:
-                pass
+                    continue
         return False
     for name in tracked:
         if is_personal(name):

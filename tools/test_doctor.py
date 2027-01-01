@@ -1120,6 +1120,99 @@ checks.append(("existing-task todo and registry INDEX anywhere fail",
                and "index-side record placed but registry is source "
                    "sub/INDEX.md" in r.stdout))
 
+# Latest review batch: a personal record does not escape by being a
+# symlink to outside the scope or by sitting deep under .aws/.ssh;
+# full-only record fields left as placeholders in other forms, a
+# category table with no category row, a kit-skill copy outside
+# skill-library under the index branch, and a modified reference
+# file of the optional skill are each reported. The secret
+# prohibition destinations are not copied as lists: the overall
+# rules say "すべての記録" and the rest reference that.
+root17 = pathlib.Path(tempfile.mkdtemp())
+place(root17, "部分")
+_outside = pathlib.Path(tempfile.mkdtemp()) / "personal-todo.md"
+_outside.write_text("# personal\n")
+(root17 / "sub").mkdir()
+(root17 / "sub/todo.md").symlink_to(_outside)
+(root17 / ".aws/nested").mkdir(parents=True)
+(root17 / ".aws/nested/config").write_text("[default]\n")
+subprocess.run(["git", "-C", str(root17), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(root17), "add", "-f",
+                "sub/todo.md", ".aws/nested/config"], check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root17)],
+                   capture_output=True, text=True)
+checks.append(("symlinked and deep .aws personal records are tracked",
+               r.returncode == 1
+               and "personal record tracked by git sub/todo.md" in r.stdout
+               and "personal record tracked by git .aws/nested/config"
+               in r.stdout))
+root18 = pathlib.Path(tempfile.mkdtemp())
+place(root18, "最小")
+(root18 / "AGENTS.md").write_text(
+    header_for("最小").replace(
+        "todoの置き場所：",
+        "記憶ツールの置き場所：<記憶DB移行形だけ。フォルダのpath>、"
+        "記憶目次の置き場所：<目次ファイルのpath>、"
+        "記憶の日次処理の配線：<systemd または 既存の定期実行>、"
+        "todoの置き場所："))
+r = subprocess.run([sys.executable, str(doctor), str(root18)],
+                   capture_output=True, text=True)
+checks.append(("placeholder full-only record fields fail in minimal form",
+               r.returncode == 1
+               and "memory tool folder recorded but form is not full"
+               in r.stdout
+               and "daily wiring recorded but form is not full"
+               in r.stdout))
+(root18 / "AGENTS.md").write_text(
+    header_for("最小").replace("| 例 | agents/cat.md | 例 |\n", ""))
+r = subprocess.run([sys.executable, str(doctor), str(root18)],
+                   capture_output=True, text=True)
+checks.append(("category table without a category row fails",
+               r.returncode == 1
+               and "category correspondence table has no" in r.stdout))
+root19 = pathlib.Path(tempfile.mkdtemp())
+place(root19, "部分")
+shutil.copytree(root19 / "skill-library/reference_use",
+                root19 / "elsewhere/reference_use")
+r = subprocess.run([sys.executable, str(doctor), str(root19)],
+                   capture_output=True, text=True)
+checks.append(("kit skill copy outside skill-library fails (index branch)",
+               r.returncode == 1
+               and "kit skill placed outside skill-library "
+                   "elsewhere/reference_use/SKILL.md" in r.stdout))
+shutil.rmtree(root19 / "elsewhere")
+_cb = root19 / "skill-library/codebase-explanation"
+shutil.copytree(real_tools.parent.parent
+                / "skills/codebase-explanation", _cb)
+r = subprocess.run([sys.executable, str(doctor), str(root19)],
+                   capture_output=True, text=True)
+checks.append(("optional skill with original references passes",
+               r.returncode in (0, 3)
+               and "kit skill reference" not in r.stdout))
+with open(_cb / "references/explorer-prompt.md", "a") as f:
+    f.write("\n改変\n")
+r = subprocess.run([sys.executable, str(doctor), str(root19)],
+                   capture_output=True, text=True)
+checks.append(("modified kit skill reference fails",
+               r.returncode == 1
+               and "kit skill reference differs from kit original"
+               in r.stdout))
+_kit = real_tools.parent.parent
+_destination_lists = ("記憶・目次・使用記録", "記憶・使用記録・todo",
+                      "記憶・目次・検索試験", "計画・記録・報告へ",
+                      "台帳やログへ", "蒸留・索引・証跡へ",
+                      "記憶の要約・本文・出所へ")
+_kit_texts = {str(p.relative_to(_kit)): p.read_text()
+              for p in list(_kit.glob("*.md"))
+              + list((_kit / "docs").glob("*.md"))
+              + list((_kit / "templates").rglob("*.md"))
+              + list((_kit / "skills").rglob("*.md"))}
+checks.append(("secret destinations are one general rule, not copied lists",
+               "すべての記録へ入れない"
+               in _kit_texts["templates/AGENTS.md"]
+               and not any(x in t for t in _kit_texts.values()
+                           for x in _destination_lists)))
+
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
 print(f"{sum(ok for _, ok in checks)}/{len(checks)}")
