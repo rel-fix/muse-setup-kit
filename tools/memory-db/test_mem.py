@@ -406,6 +406,11 @@ for bad in (lambda: mem.add("", "要約", "本文"),
     if not value_ok:
         break
 checks.append(("invalid values refused at entrance", value_ok))
+def _refused(fn):
+    try:
+        fn(); return False
+    except ValueError:
+        return True
 # Export/import round trip preserves fields and waiting; a bad row
 # imports nothing; id mapping is returned.
 mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
@@ -419,6 +424,7 @@ checks.append(("export/import preserves waiting and fields",
                mapping[0][0] == src_wait and imported[7] == "waiting"
                and imported[8] is not None
                and mem.overdue_waiting() == [mapping[0][1]]))
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 try:
     mem.import_rows([{"section": "事実", "summary": "良い行", "body": "本文"},
                      {"section": "事実", "summary": "", "body": "本文"}])
@@ -427,9 +433,10 @@ except ValueError:
     import_atomic_ok = True
 checks.append(("import with a bad row imports nothing",
                import_atomic_ok
-               and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
-# History and relations survive export/import (ids remapped), waiting
-# is kept, and importing into a non-empty DB leaves a readable backup.
+               and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0))
+# History and relations survive export/import into an empty DB,
+# waiting is kept, and merging into a non-empty DB is unsupported:
+# the import is refused and the existing rows are unchanged.
 mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 old_id = mem.add("事実", "旧い事実", "旧い本文です")
 mem.update(old_id, "旧い事実2", "書き換えた本文です")
@@ -441,9 +448,7 @@ checks.append(("export carries history and relations",
                any(r.get("_type") == "history" for r in rows)
                and any(r.get("_type") == "relation" for r in rows)))
 mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
-keep_id = mem.add("事実", "既存の事実", "既存の本文です")
-_bp = []
-mapping = dict(mem.import_rows(rows, _backup_path=_bp))
+mapping = dict(mem.import_rows(rows))
 _c = mem.conn()
 hist_n = _c.execute("SELECT COUNT(*) FROM history WHERE memory_id=?",
                     (mapping[old_id],)).fetchone()[0]
@@ -452,15 +457,19 @@ _c.close()
 checks.append(("import preserves history, relations, waiting",
                hist_n >= 1
                and rel == [(mapping[new_id], mapping[old_id], "supersedes")]
-               and mem.show(mapping[wait_id])[7] == "waiting"
-               and mem.show(keep_id) is not None))
-checks.append(("import into non-empty DB leaves readable backup",
-               bool(_bp and _bp[0] and _bp[0].exists())
-               and sqlite3.connect(f"file:{_bp[0]}?mode=ro", uri=True)
-               .execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
+               and mem.show(mapping[wait_id])[7] == "waiting"))
+_before_n = mem.conn().execute(
+    "SELECT COUNT(*) FROM memories").fetchone()[0]
+checks.append(("import into non-empty DB is refused, unchanged",
+               _refused(lambda: mem.import_rows(rows))
+               and mem.conn().execute(
+                   "SELECT COUNT(*) FROM memories").fetchone()[0]
+               == _before_n
+               and not list(mem.DB.parent.glob(
+                   "memory_backup_preimport_*.db"))))
 # Import stops on an unreadable existing database instead of
-# treating it as empty, and relations are validated against the
-# existing database (second successor / cycle import nothing).
+# treating it as empty, and a relation cycle within the import
+# itself imports nothing.
 mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 mem.DB.write_bytes(b"not a database at all, but non-empty")
 try:
@@ -470,9 +479,6 @@ except ValueError:
     unreadable_ok = mem.DB.read_bytes().startswith(b"not a database")
 checks.append(("import stops on unreadable existing database", unreadable_ok))
 mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
-_a = mem.add("事実", "既存A", "本文Aです")
-_b = mem.add("事実", "既存B", "本文Bです")
-mem.relate(_a, _b)
 try:
     mem.import_rows([
         {"id": 10, "section": "事実", "summary": "新C", "body": "本文Cです"},
@@ -482,14 +488,14 @@ try:
     cycle_ok = False
 except ValueError:
     cycle_ok = mem.conn().execute(
-        "SELECT COUNT(*) FROM memories").fetchone()[0] == 2
+        "SELECT COUNT(*) FROM memories").fetchone()[0] == 0
 checks.append(("import relation cycle imports nothing", cycle_ok))
 
 # Migration content reconciliation: export/import round trip must
 # preserve every field of every row (memories, history, relations,
 # search misses), not just counts; present-but-invalid fields are
-# rejected instead of defaulted; an existing DB file is backed up
-# even when the known tables are empty.
+# rejected instead of defaulted; a database with unrelated tables
+# is not an empty import target and is refused unchanged.
 mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 _o = mem.add("事実", "照合の旧", "照合の旧本文です", source="本人")
 mem.update(_o, "照合の旧2", "照合の書き換え本文です")
@@ -522,6 +528,7 @@ checks.append(("export/import preserves every row and field",
                _remapped(_src, _map) ==
                sorted(_dst, key=lambda r: repr(sorted(r.items())))
                and any(r.get("_type") == "miss" for r in _dst)))
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 _bad_ok = True
 for _bad in ({"section": "事実", "summary": "要約", "body": "本文",
               "deadline": ""},
@@ -540,13 +547,15 @@ _c = sqlite3.connect(mem.DB)
 _c.execute("CREATE TABLE unrelated(x TEXT)")
 _c.execute("INSERT INTO unrelated VALUES('keep me')")
 _c.commit(); _c.close()
-_bp = []
-mem.import_rows([{"section": "事実", "summary": "要約", "body": "本文"}],
-                _backup_path=_bp)
-checks.append(("import backs up existing DB even if known tables empty",
-               bool(_bp and _bp[0] and _bp[0].exists())
-               and sqlite3.connect(f"file:{_bp[0]}?mode=ro", uri=True)
-               .execute("SELECT x FROM unrelated").fetchone() == ("keep me",)))
+checks.append(("import into DB with unrelated tables is refused",
+               _refused(lambda: mem.import_rows(
+                   [{"section": "事実", "summary": "要約",
+                     "body": "本文"}]))
+               and sqlite3.connect(f"file:{mem.DB}?mode=ro", uri=True)
+               .execute("SELECT x FROM unrelated").fetchone()
+               == ("keep me",)
+               and not list(mem.DB.parent.glob(
+                   "memory_backup_preimport_*.db"))))
 
 # Secret shapes beyond the old list are refused at the entrance.
 for shape in ("sk-proj-" + "A" * 24, "パスワード：hunter2secret",
@@ -578,11 +587,6 @@ wait_low = mem.add("進行中", "待ちの要約", "待ちの本文です",
                    status="waiting")
 dead_low = mem.add("進行中", "期限の要約", "期限の本文です",
                    deadline="2999-01-01")
-def _refused(fn):
-    try:
-        fn(); return False
-    except ValueError:
-        return True
 checks.append(("waiting and deadline cannot be lowered",
                _refused(lambda: mem.set_resident(wait_low, 0))
                and _refused(lambda: mem.set_resident(dead_low, 0))
@@ -597,6 +601,7 @@ checks.append(("becoming waiting raises the tier back",
                and low in [r[0] for r in mem.index()]))
 mem.set_status(low, "active"); mem.set_resident(low, 0)
 _low_rows = [r for r in mem.export_rows() if r.get("id") == low]
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 _map = dict(mem.import_rows(_low_rows))
 checks.append(("export/import preserves resident tier",
                _low_rows[0]["resident"] == 0
@@ -629,15 +634,17 @@ checks.append(("pre-tier database migrates, rows stay shown",
                and 1 in [r[0] for r in mem.search("旧い要約")]))
 
 
-# Pre-import backup is owner-only, and a WAL sidecar without a main
-# database file stops the import instead of being ignored.
+# Import accepts an initialized empty database (current schema, all
+# tables empty); a WAL sidecar without a main database file stops
+# the import instead of being ignored.
 import os, stat
-_bp = []
-mem.import_rows([{"section": "事実", "summary": "控え確認", "body": "本文です"}],
-                _backup_path=_bp)
-checks.append(("pre-import backup is owner-only",
-               bool(_bp and _bp[0])
-               and stat.S_IMODE(os.stat(_bp[0]).st_mode) == 0o600))
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+mem.migrate()
+mem.import_rows([{"section": "事実", "summary": "空DB確認",
+                  "body": "本文です"}])
+checks.append(("import into initialized empty DB works",
+               mem.conn().execute(
+                   "SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
 _side = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
 pathlib.Path(str(_side) + "-wal").write_bytes(b"x")
 mem.DB = _side
@@ -645,8 +652,10 @@ checks.append(("sidecar without main database stops import",
                _refused(lambda: mem.import_rows(
                    [{"section": "事実", "summary": "x", "body": "y"}]))))
 
-# Export replaces atomically and does not follow a symlink onto an
-# unrelated file; a missing secret pattern file fails closed.
+# Export never overwrites an existing file (a symlink counts as
+# existing and is not followed); a new path is written owner-only
+# and a second export to it is refused unchanged. A missing secret
+# pattern file fails closed.
 _exp_dir = pathlib.Path(tempfile.mkdtemp())
 mem.DB = _exp_dir / "memory.db"
 mem.add("事実", "書き出し確認", "本文です")
@@ -656,12 +665,27 @@ _r = subprocess.run([sys.executable, str(pathlib.Path(__file__).parent / "mem.py
                      "export", str(_link)],
                     env=dict(os.environ, MEMORY_DB=str(mem.DB)),
                     capture_output=True, text=True)
-checks.append(("export does not follow symlink, replaces atomically",
-               _r.returncode == 0
+_exp_new = _exp_dir / "new_export.jsonl"
+_r2 = subprocess.run([sys.executable,
+                      str(pathlib.Path(__file__).parent / "mem.py"),
+                      "export", str(_exp_new)],
+                     env=dict(os.environ, MEMORY_DB=str(mem.DB)),
+                     capture_output=True, text=True)
+_exp_before = _exp_new.read_bytes() if _exp_new.exists() else b""
+_r3 = subprocess.run([sys.executable,
+                      str(pathlib.Path(__file__).parent / "mem.py"),
+                      "export", str(_exp_new)],
+                     env=dict(os.environ, MEMORY_DB=str(mem.DB)),
+                     capture_output=True, text=True)
+checks.append(("export never overwrites an existing file",
+               _r.returncode != 0
                and _victim.read_text() == "keep me\n"
-               and not _link.is_symlink()
-               and "書き出し確認" in _link.read_text()
-               and stat.S_IMODE(os.stat(_link).st_mode) == 0o600))
+               and _link.is_symlink()
+               and _r2.returncode == 0
+               and "書き出し確認" in _exp_new.read_text()
+               and stat.S_IMODE(os.stat(_exp_new).st_mode) == 0o600
+               and _r3.returncode != 0
+               and _exp_new.read_bytes() == _exp_before))
 _nopat = pathlib.Path(tempfile.mkdtemp())
 shutil.copy(pathlib.Path(__file__).parent / "mem.py", _nopat / "mem.py")
 _r = subprocess.run([sys.executable, str(_nopat / "mem.py"), "add",

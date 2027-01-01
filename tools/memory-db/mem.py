@@ -27,7 +27,9 @@ Usage:
   python3 mem.py waiting             # waiting past deadline (never auto-completed)
   python3 mem.py migrate             # create/migrate the DB explicitly
   python3 mem.py export [path]       # memories+history+relations+search_misses as JSON lines
-  python3 mem.py import <path>       # import JSON lines (backs up a non-empty DB first),
+                                     # (path must not exist; never overwrites)
+  python3 mem.py import <path>       # import JSON lines into an EMPTY database only
+                                     # (merging into existing data is unsupported),
                                      # print old->new id mapping
 
 Temporal facts: valid_from / valid_to say when a fact is (was) true in the
@@ -1198,34 +1200,73 @@ def export_rows():
     finally:
         c.close()
 
-def _pre_import_backup():
-    """Back up an existing DB before import; return path/None.
-
-    Any existing non-empty database file is backed up first, even if
-    every known table is empty: import migrates the schema in place,
-    and an unrelated table or an old schema must still be revertible
-    from the backup. The backup is the same verified, owner-only copy
-    as the pre-migration backup (one mechanism, not two).
-    """
+# Import target invariant: import writes only into an empty
+# database -- no file, a zero-byte file, or the current schema with
+# every table empty and no other user objects. Merging into existing
+# data (id remapping against existing rows, relation validation
+# against existing relations, a pre-import backup of whatever was
+# there) is unsupported: those promises kept failing on the next
+# shape of "existing". An existing database is left untouched and
+# the caller points MEMORY_DB at a new file instead.
+_IMPORT_KNOWN_OBJECTS = {
+    "memories", "history", "relations", "search_misses",
+    "mem_fts", "mem_fts_data", "mem_fts_idx", "mem_fts_docsize",
+    "mem_fts_config", "sqlite_sequence"}
+def _require_empty_import_target():
     _check_sidecar_without_main()
-    if not DB.is_file() or DB.stat().st_size == 0:
-        return None
-    return _verified_backup("memory_backup_preimport")
+    if not DB.exists():
+        return
+    if not DB.is_file():
+        raise ValueError(f"import target is not a file: {DB}")
+    if DB.stat().st_size == 0:
+        return
+    try:
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+        try:
+            c.execute("PRAGMA busy_timeout=5000"); c.execute("BEGIN")
+            version = c.execute("PRAGMA user_version").fetchone()[0]
+            objects = {r[0] for r in c.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE name NOT LIKE 'sqlite_autoindex%'")}
+            counts = {}
+            for tbl in ("memories", "history", "relations",
+                        "search_misses"):
+                if tbl in objects:
+                    counts[tbl] = c.execute(
+                        f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        raise ValueError(f"existing database unreadable, stopped: {e}")
+    if version != SCHEMA_VERSION or not {
+            "memories", "history", "relations", "search_misses",
+            "mem_fts"} <= objects \
+            or objects - _IMPORT_KNOWN_OBJECTS \
+            or any(counts.values()):
+        raise ValueError(
+            "import target is not an empty database: import only "
+            "writes into an empty database (no file, zero bytes, or "
+            "current schema with every table empty); merging into "
+            "existing data is unsupported, so point MEMORY_DB at a "
+            "new file and leave the existing database untouched")
 
-def import_rows(rows, allow_secret=False, _backup_path=None):
+def import_rows(rows, allow_secret=False):
     """Import exported/existing memories preserving every field.
 
-    All rows are validated first and inserted in one transaction, so a
-    bad row imports nothing. An id is kept when free; otherwise a new
-    id is assigned. History and relation rows ("_type" marker) are
-    remapped through the old->new id mapping in the same transaction,
-    so waiting, history, relations, and search misses all survive
-    migration. A field that is present but invalid (an empty-string
-    date, uses=false, status="") is rejected instead of being
-    silently replaced by a default, which would change the content
-    being reconciled; only a missing/None field takes the legacy
-    default. An existing database file is backed up first (see
-    _pre_import_backup); the backup path is printed by the CLI.
+    The target must be an empty database (see
+    _require_empty_import_target); merging into existing data is
+    unsupported and refused before anything is written. All rows are
+    validated first and inserted in one transaction, so a bad row
+    imports nothing. An id present in a row is kept as-is; rows
+    without an id are assigned one after the id-carrying rows, so an
+    assigned id cannot collide with a kept one. History and relation
+    rows ("_type" marker) are remapped through the old->new id
+    mapping in the same transaction, so waiting, history, relations,
+    and search misses all survive migration. A field that is present
+    but invalid (an empty-string date, uses=false, status="") is
+    rejected instead of being silently replaced by a default, which
+    would change the content being reconciled; only a missing/None
+    field takes the legacy default.
     Returns [(old_id, new_id), ...] for reconciliation.
     """
     prepared, history_rows, relation_rows, miss_rows = [], [], [], []
@@ -1326,28 +1367,45 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
     for row, _dates in history_rows:
         if row["memory_id"] not in known_old:
             raise ValueError("import history references unknown memory id")
-    seen_rel = set()
+    seen_rel, successors = set(), set()
     for row in relation_rows:
         if row["a"] not in known_old or row["b"] not in known_old:
             raise ValueError("import relation references unknown memory id")
         key = (row["a"], row["b"], row["kind"])
-        if key in seen_rel:
-            raise ValueError("import relation duplicated")
-        seen_rel.add(key)
-    backup = _pre_import_backup()
-    if backup is not None:
-        # The pre-import copy is also the pre-migration copy for the
-        # schema migration conn() is about to run in this process.
-        global _MIGRATION_BACKUP_DONE
-        _MIGRATION_BACKUP_DONE = True
-    if _backup_path is not None:
-        _backup_path.append(backup)
+        if key in seen_rel or (row["b"], row["a"], row["kind"]) in seen_rel:
+            raise ValueError("import relation duplicated or reversed")
+        if row["b"] in successors:
+            raise ValueError("import relation gives a second successor")
+        seen_rel.add(key); successors.add(row["b"])
+    graph = {}
+    for row in relation_rows:
+        graph.setdefault(row["a"], []).append(row["b"])
+    for start in graph:
+        seen, stack = set(), list(graph[start])
+        while stack:
+            x = stack.pop()
+            if x == start:
+                raise ValueError("import relation cycle")
+            if x not in seen:
+                seen.add(x); stack += graph.get(x, [])
+    _require_empty_import_target()
     c = conn(write=True)
     try:
-        taken = {r[0] for r in c.execute("SELECT id FROM memories")}
-        mapping, by_old = [], {}
-        for old_id, row, status, dates, uses, resident in prepared:
-            keep = old_id if old_id is not None and old_id not in taken else None
+        # Re-check inside the write transaction: another writer may
+        # have filled the target between the check above and here.
+        if any(c.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
+               for tbl in ("memories", "history", "relations",
+                           "search_misses")):
+            raise ValueError(
+                "import target is not an empty database: merging "
+                "into existing data is unsupported")
+        mapping_by_index, by_old = {}, {}
+        # Id-carrying rows first, so an auto-assigned id can never
+        # collide with a kept id later in the file.
+        order = sorted(range(len(prepared)),
+                       key=lambda i: prepared[i][0] is None)
+        for i in order:
+            old_id, row, status, dates, uses, resident = prepared[i]
             new_id = _insert(
                 c, row["section"], row["summary"], row["body"], _now(),
                 deadline=dates["deadline"], source=row.get("source"),
@@ -1355,12 +1413,12 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
                 recorded_at=dates["recorded_at"], status=status,
                 valid_to=dates["valid_to"], created=dates["created"],
                 updated=dates["updated"], uses=uses,
-                last_used=dates["last_used"], keep_id=keep,
+                last_used=dates["last_used"], keep_id=old_id,
                 resident=resident)
-            taken.add(new_id)
-            mapping.append((old_id, new_id))
+            mapping_by_index[i] = (old_id, new_id)
             if old_id is not None:
                 by_old[old_id] = new_id
+        mapping = [mapping_by_index[i] for i in range(len(prepared))]
         for row, dates in history_rows:
             c.execute(
                 "INSERT INTO history(memory_id,section,summary,body,changed,"
@@ -1369,33 +1427,10 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
                  row.get("summary"), row["body"], dates["changed"],
                  dates["valid_from"], dates["valid_to"],
                  dates["recorded_at"]))
-        # Relations must stay valid against the existing database
-        # too: no duplicate/reverse pair, no second successor for
-        # the same old fact, and no cycle through existing rows.
-        existing_rel = {(a, b) for a, b in c.execute(
-            "SELECT a,b FROM relations WHERE kind='supersedes'")}
-        new_rel = [(by_old[r["a"]], by_old[r["b"]]) for r in relation_rows]
-        successors = {b for _a, b in existing_rel}
-        for a, b in new_rel:
-            if (a, b) in existing_rel or (b, a) in existing_rel:
-                raise ValueError("import relation already exists")
-            if b in successors:
-                raise ValueError("import relation gives a second successor")
-            successors.add(b)
-        graph = {}
-        for a, b in existing_rel | set(new_rel):
-            graph.setdefault(a, []).append(b)
-        for start in graph:
-            seen, stack = set(), list(graph[start])
-            while stack:
-                x = stack.pop()
-                if x == start:
-                    raise ValueError("import relation cycle")
-                if x not in seen:
-                    seen.add(x); stack += graph.get(x, [])
-        for a, b in new_rel:
+        for row in relation_rows:
             c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,?)",
-                      (a, b, "supersedes"))
+                      (by_old[row["a"]], by_old[row["b"]],
+                       "supersedes"))
         for q, created in miss_rows:
             c.execute("INSERT INTO search_misses(q,created) VALUES(?,?)",
                       (q, created))
@@ -1509,19 +1544,33 @@ if __name__ == "__main__":
             text = "".join(json.dumps(r, ensure_ascii=False) + "\n"
                            for r in export_rows())
             if len(sys.argv) > 2:
-                # Write beside the target and replace atomically: an
-                # in-place truncate would destroy the previous export
-                # (the migration copy) if the write stops midway, and
-                # would follow a symlink onto an unrelated file. The
-                # replacement itself is owner-only and fsynced.
+                # Never overwrite: an existing path (a symlink counts,
+                # dangling or not) is refused, so a previous export --
+                # the migration copy -- cannot be destroyed by
+                # re-running export, and no symlink is followed onto
+                # an unrelated file. The new file is written beside
+                # the target, owner-only and fsynced, then linked into
+                # place exclusively: it appears complete or not at
+                # all, and a file created meanwhile is not replaced.
                 out = pathlib.Path(sys.argv[2])
+                if os.path.lexists(out):
+                    raise ValueError(
+                        f"export target already exists: {out} "
+                        "(export never overwrites; choose a new path)")
                 fd, tmp_name = tempfile.mkstemp(
                     dir=out.parent, prefix=f".{out.name}.", suffix=".tmp")
                 try:
                     os.fchmod(fd, 0o600)
                     with os.fdopen(fd, "w", encoding="utf-8") as f:
                         f.write(text); f.flush(); os.fsync(f.fileno())
-                    os.replace(tmp_name, out)
+                    try:
+                        os.link(tmp_name, out)
+                    except FileExistsError:
+                        raise ValueError(
+                            f"export target already exists: {out} "
+                            "(export never overwrites; choose a new "
+                            "path)")
+                    pathlib.Path(tmp_name).unlink()
                     dir_fd = os.open(out.parent, os.O_DIRECTORY)
                     try:
                         os.fsync(dir_fd)
@@ -1536,10 +1585,8 @@ if __name__ == "__main__":
             rows = [json.loads(line) for line in
                     pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
                     if line.strip()]
-            _bp = []
-            _mapping = import_rows(rows, allow_secret="--allow-secret" in sys.argv[3:], _backup_path=_bp)
-            if _bp and _bp[0]:
-                print(f"backup\t{_bp[0]}", file=sys.stderr)
+            _mapping = import_rows(
+                rows, allow_secret="--allow-secret" in sys.argv[3:])
             for old_id, new_id in _mapping:
                 print(f"{old_id}\t{new_id}")
         else:

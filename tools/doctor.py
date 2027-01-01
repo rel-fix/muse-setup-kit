@@ -21,10 +21,11 @@ wiring recorded as systemd with no daily unit installed in a
 systemd unit directory, or masked there. Entities outside the placed folder (existing memory, existing
 task management, registry-side registration, an existing scheduler,
 a log location that does not exist here) are likewise unverified,
-never a silent pass. A skill description's presence is mechanical,
-but whether it actually describes when to use the skill is a meaning
-check doctor cannot decide; that is likewise unverified, and no
-length threshold stands in for it. Safety/429 wording has one source of truth (the overall
+never a silent pass. A skill description's presence and format (one
+single-line non-empty scalar in a closed frontmatter) are
+mechanical, but whether it actually describes when to use the skill
+is a meaning check doctor cannot decide; that is likewise
+unverified, and no length threshold stands in for it. Safety/429 wording has one source of truth (the overall
 rules); doctor does not keyword-judge the 429 discrimination (that
 repeatedly passed on word presence alone), so it is reported as
 unverified for a manual check against the overall rules. Secret
@@ -454,10 +455,21 @@ if form == "full" and memory_dir is not None:
                 r = run(["mem.py", "export", str(tmp / "export.jsonl")])
                 step("export", r.returncode == 0
                      and (tmp / "export.jsonl").is_file())
+                _exp_before = (tmp / "export.jsonl").read_bytes() \
+                    if (tmp / "export.jsonl").exists() else b""
+                r = run(["mem.py", "export", str(tmp / "export.jsonl")])
+                step("export never overwrites an existing file",
+                     r.returncode != 0
+                     and (tmp / "export.jsonl").read_bytes()
+                     == _exp_before)
                 env2 = dict(env, MEMORY_DB=str(tmp / "imported.db"))
                 r = run(["mem.py", "import", str(tmp / "export.jsonl")],
                         env=env2)
                 step("import into a fresh database", r.returncode == 0)
+                r = run(["mem.py", "import", str(tmp / "export.jsonl")],
+                        env=env2)
+                step("import into a non-empty database is refused",
+                     r.returncode != 0)
                 if (tmp / "imported.db").exists():
                     c = sqlite3.connect(
                         f"file:{tmp / 'imported.db'}?mode=ro", uri=True)
@@ -751,13 +763,46 @@ for f in sorted(root.rglob("SKILL.md")):
         if not f.is_file():
             continue
         body = f.read_text(errors="replace")
-        head = body.split("---", 2)[1] if body.startswith("---") else ""
-        name_m = re.search(r"^name:\s*(\S+)\s*$", head, re.M)
-        desc_m = re.search(r"^description:\s*(\S.*)$", head, re.M)
-        if not name_m or name_m.group(1).strip("\"'") != f.parent.name:
+        # Frontmatter format only: a closed --- block at the file
+        # start holding exactly one name line and one description
+        # line, the description a single-line non-empty scalar.
+        # Whether it says when to use the skill is meaning, reported
+        # unverified below; no length or keyword stands in for it.
+        _lines = body.splitlines()
+        _fm = None
+        if _lines and _lines[0].strip() == "---":
+            for _i in range(1, len(_lines)):
+                if _lines[_i].strip() == "---":
+                    _fm = _lines[1:_i]
+                    break
+        _names = [l for l in (_fm or [])
+                  if re.match(r"name:\s", l) or l.rstrip() == "name:"]
+        _descs = [l for l in (_fm or [])
+                  if re.match(r"description:\s", l)
+                  or l.rstrip() == "description:"]
+        _name = (_names[0].split(":", 1)[1].strip().strip("\"'")
+                 if len(_names) == 1 else None)
+        if _name != f.parent.name:
             issues.append(f"skill name does not match folder {f.relative_to(root)}")
-        if not desc_m or not desc_m.group(1).strip("\"' "):
+        _desc = (_descs[0].split(":", 1)[1].strip()
+                 if len(_descs) == 1 else None)
+        _desc_scalar = _desc
+        if _desc_scalar and len(_desc_scalar) >= 2 \
+                and _desc_scalar[0] == _desc_scalar[-1] \
+                and _desc_scalar[0] in "\"'":
+            _desc_scalar = _desc_scalar[1:-1].strip()
+        if _fm is None or len(_descs) != 1:
+            issues.append(
+                f"skill description format invalid {f.relative_to(root)}")
+        elif not _desc_scalar:
             issues.append(f"skill description missing {f.relative_to(root)}")
+        elif _desc_scalar in ("null", "~") \
+                or re.fullmatch(r"[>|][+-]?\d*", _desc_scalar) \
+                or (_desc_scalar.startswith("<")
+                    and _desc_scalar.endswith(">")) \
+                or (_desc[:1] in "\"'" and _desc[-1:] != _desc[:1]):
+            issues.append(
+                f"skill description format invalid {f.relative_to(root)}")
         else:
             _described_skills += 1
         if f.parent.name in kit_skills | {"sqlite_memory_index",

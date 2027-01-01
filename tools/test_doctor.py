@@ -1090,6 +1090,29 @@ checks.append(("short description: meaning unverified, not missing",
                r.returncode == 3
                and "skill description meaning unverified" in r.stdout
                and "description missing" not in r.stdout))
+# Description format is mechanical (one single-line non-empty scalar
+# in a closed frontmatter); its meaning stays unverified above.
+_desc_format_ok = True
+for _desc in ('description: >\n  複数行の説明です。',
+              'description: null',
+              'description: "<いつ使うか>"',
+              'description: "短い"\ndescription: "もう1つ"'):
+    (root15 / "elsewhere/custom/SKILL.md").write_text(
+        "---\nname: custom\n" + _desc + "\n---\n# custom\n")
+    r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                       capture_output=True, text=True)
+    _desc_format_ok = _desc_format_ok and r.returncode == 1 \
+        and "description format invalid" in r.stdout
+(root15 / "elsewhere/custom/SKILL.md").write_text(
+    "---\nname: custom\ndescription: \"短い\"\n# custom\n")
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True)
+_desc_format_ok = _desc_format_ok and r.returncode == 1 \
+    and "description format invalid" in r.stdout
+(root15 / "elsewhere/custom/SKILL.md").write_text(
+    "---\nname: custom\ndescription: \"短い\"\n---\n# custom\n")
+checks.append(("description format invalid fails, meaning unverified",
+               _desc_format_ok))
 (root15 / "wallet.dat").write_bytes(b"\x00\x01")
 r = subprocess.run([sys.executable, str(doctor), str(root15)],
                    capture_output=True, text=True)
@@ -1375,8 +1398,10 @@ checks.append(("secret shape in extra database table fails",
 # BLOB cell is scanned; non-full forms flag the whole memory tool
 # set and a leftover database route in the intake table, the full
 # form flags a deleted database route; unreplaced record templates
-# and a candidate stage in the index fail; every kit skill carries
-# the secret-destination source reference beyond its opening.
+# and a candidate stage in the index fail. Secret destinations have
+# one source: each kit skill carries only the opening general
+# sentence with the source reference, no copied kind/destination
+# lists beyond it.
 root25 = pathlib.Path(tempfile.mkdtemp())
 place(root25, "最小")
 for _rel in ("todo.md/notes.txt", "backup.db/notes.txt",
@@ -1461,9 +1486,18 @@ checks.append(("unreplaced record templates and candidate index stage fail",
                and "skill index stage is not a placed stage 候補"
                in r.stdout))
 _kit29 = real_tools.parent.parent
-checks.append(("every kit skill references the secret source beyond opening",
+_secret_copies = ("パスワード・鍵・トークン",
+                  "評価一覧の概要・判断理由へ秘密",
+                  "場面欄へ秘密", "計画書・比較記録へ秘密",
+                  "リリースログとログの写しへ秘密",
+                  "索引・蒸留・証跡へ秘密",
+                  "説明・批評・記録へ秘密", "記録する文へ秘密",
+                  "台帳へ入れない")
+checks.append(("kit skills carry only the general secret sentence",
                all(p.read_text().count(
-                   "禁止先の正本は全体ルールの安全側の最低限") >= 2
+                   "禁止先の正本は全体ルールの安全側の最低限") >= 1
+                   and not any(x in p.read_text()
+                               for x in _secret_copies)
                    for p in _kit29.glob("skills/*/SKILL.md"))))
 
 
