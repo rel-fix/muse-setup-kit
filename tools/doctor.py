@@ -518,13 +518,10 @@ kit_skills = {"skill-intake-review", "check_content_before_recording_permanent_r
               "check_primary_source_before_stating_cause",
               "budget_shared_quota_for_periodic_jobs",
               "verify_through_the_consumer_path"}
-placed_skill_names = set()
-if (root / "skill-library").is_dir():
-    for f in (root / "skill-library").rglob("SKILL.md"):
-        placed_skill_names.add(f.parent.name)
 _anywhere_skill_names = {f.parent.name for f in root.rglob("SKILL.md")
                          if ".git" not in f.parts}
-if form == "minimal" and _anywhere_skill_names & (kit_skills | {"sqlite_memory_index"}):
+if form == "minimal" and _anywhere_skill_names & (kit_skills | {"sqlite_memory_index",
+                                                                  "codebase-explanation"}):
     issues.append("kit skills placed but form is minimal")
 if form != "full":
     for name in ("mem.py", "daily.py", "search_test.tsv", "memory.db"):
@@ -547,12 +544,20 @@ if form != "full":
             and "skill-library/" in intake.read_text(errors="replace"):
         issues.append("skill-library reference remains in intake "
                       "checklist but form is minimal")
+def _memory_dir_outside_root():
+    if memory_dir is None:
+        return False
+    try:
+        memory_dir.resolve().relative_to(root.resolve())
+        return False
+    except ValueError:
+        return True
 for f in sorted(root.rglob("secret_patterns.txt")):
     if ".git" in f.parts:
         continue
     if f.resolve() == (root / "secret_patterns.txt").resolve():
         continue
-    if memory_dir is not None and f.resolve() == \
+    if _memory_dir_outside_root() and f.resolve() == \
             (memory_dir / "secret_patterns.txt").resolve():
         continue
     issues.append("secret patterns copy placed outside the recorded "
@@ -571,62 +576,76 @@ if agents.is_file():
                 if f.parent.resolve() != (root / "skill-library").resolve():
                     issues.append("index-side record placed outside "
                                   f"skill-library {f.relative_to(root)}")
-# When the index is the source of truth, kit skills have one home
-# (skill-library/): a second copy elsewhere drifts from the indexed
-# one, the same double-holding the index-side records check flags.
-if agents.is_file():
-    _hdr = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
-    if header_token(_hdr, "スキル登録の正本") == "索引":
-        for f in sorted(root.rglob("SKILL.md")):
-            if ".git" in f.parts:
-                continue
-            if f.parent.name in kit_skills | {"sqlite_memory_index",
-                                               "codebase-explanation"} \
-                    and (root / "skill-library") not in f.parents:
-                issues.append("kit skill placed outside skill-library "
-                              f"{f.relative_to(root)}")
-# When the index is the registry source of truth, the placed skill
-# library must actually hold the kit skills for the form (the optional
-# codebase-explanation may be absent; registry-side placement is
-# outside the folder and stays a visual check).
+# When the index is the source of truth, the index path column is the
+# home record for kit skills: a frequent skill may live in the
+# resident skill location outside skill-library, so location alone is
+# not the contradiction. Two placed copies, no index row, two rows, or
+# a row whose path opens a different skill are: opening by the index
+# would then reach a copy that drifts from the registered one. The
+# optional codebase-explanation may be absent (then it has no row);
+# placed, it is registered the same way.
 if form in ("partial", "full") and agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if header_token(header, "スキル登録の正本") == "索引":
-        expected = kit_skills | ({"sqlite_memory_index"} if form == "full" else set())
-        for name in sorted(expected - placed_skill_names):
+        expected = kit_skills | ({"sqlite_memory_index"}
+                                 if form == "full" else set())
+        _placed_by_name = {}
+        for f in sorted(root.rglob("SKILL.md")):
+            if ".git" in f.parts:
+                continue
+            if f.parent.name in expected | {"codebase-explanation",
+                                           "sqlite_memory_index"}:
+                _placed_by_name.setdefault(f.parent.name, []).append(f)
+        for name in sorted(expected - set(_placed_by_name)):
             issues.append(f"kit skill not placed {name}")
-        if form == "partial" and "sqlite_memory_index" in placed_skill_names:
+        if form == "partial" and "sqlite_memory_index" in _placed_by_name:
             issues.append("sqlite_memory_index placed but form is not full")
+        _index_rows = {}
         if index.is_file():
-            index_text = index.read_text(errors="replace")
-            # Registered means a row whose skill-name cell is exactly
-            # the name: a substring (a longer name, a mention in a
-            # description) must not register a skill that has no row.
-            registered = set()
-            for line in index_text.splitlines():
-                if line.startswith("|") and "---" not in line:
-                    cells = [c.strip().strip("`") for c in
-                             line.strip().strip("|").split("|")]
-                    if len(cells) >= 2:
-                        registered.add(cells[1])
-            for name in sorted(expected):
-                if name not in registered:
-                    issues.append(f"kit skill not registered in index {name}")
-            if intake.is_file():
-                in_table = False
-                for line in intake.read_text(errors="replace").splitlines():
-                    if line.startswith("## "):
-                        in_table = "場面とスキルの対応" in line
-                        continue
-                    if not in_table or not line.startswith("|"):
-                        continue
-                    cells = [c.strip().strip("`") for c in
-                             line.strip().strip("|").split("|")]
-                    if len(cells) >= 2 and re.fullmatch(
-                            r"[A-Za-z0-9_-]+", cells[1]) \
-                            and cells[1] not in registered:
-                        issues.append("intake skill not registered in "
-                                      f"index {cells[1]}")
+            for line in index.read_text(errors="replace").splitlines():
+                if not line.startswith("|") or "---" in line:
+                    continue
+                cells = [c.strip().strip("`") for c in
+                         line.strip().strip("|").split("|")]
+                if len(cells) >= 2:
+                    _paths = [c for c in cells if c.endswith("SKILL.md")]
+                    _index_rows.setdefault(cells[1], []).append(
+                        _paths[-1] if _paths else None)
+        registered = set(_index_rows)
+        for name in sorted(expected | {"codebase-explanation"}):
+            _rows = _index_rows.get(name, [])
+            _copies = _placed_by_name.get(name, [])
+            if len(_copies) > 1:
+                issues.append(f"kit skill placed twice {name}")
+            if (name in expected or _copies) and not _rows:
+                issues.append(f"kit skill not registered in index {name}")
+            if len(_rows) > 1:
+                issues.append(f"kit skill registered twice in index {name}")
+            if _rows and not _copies and name == "codebase-explanation":
+                issues.append("optional skill registered in index but "
+                              f"not placed {name}")
+            if len(_rows) == 1 and len(_copies) == 1:
+                _row_path = _rows[0]
+                _target = (root / _row_path) if _row_path else None
+                if _target is None or not _target.is_file() \
+                        or _target.resolve() != _copies[0].resolve():
+                    issues.append("index path does not open the placed "
+                                  f"kit skill {name}")
+        if intake.is_file():
+            in_table = False
+            for line in intake.read_text(errors="replace").splitlines():
+                if line.startswith("## "):
+                    in_table = "場面とスキルの対応" in line
+                    continue
+                if not in_table or not line.startswith("|"):
+                    continue
+                cells = [c.strip().strip("`") for c in
+                         line.strip().strip("|").split("|")]
+                if len(cells) >= 2 and re.fullmatch(
+                        r"[A-Za-z0-9_-]+", cells[1]) \
+                        and cells[1] not in registered:
+                    issues.append("intake skill not registered in "
+                                  f"index {cells[1]}")
 
 def check_placeholders(path):
     if not path.is_file():
@@ -657,9 +676,15 @@ if agents.is_file():
         if len(cells) >= 3 and "<" not in cells[1] \
                 and cells[1].endswith(".md"):
             _category_rows += 1
-            if not (root / cells[1]).exists() \
-                    and not pathlib.Path(cells[1]).exists():
+            _cat = root / cells[1]
+            if not _cat.exists() and not pathlib.Path(cells[1]).exists():
                 issues.append(f"missing category {agents.name}:{n} {cells[1]}")
+            elif _cat.exists() and (not _cat.is_file()
+                                    or _cat.stat().st_size == 0):
+                issues.append(f"category file is not a non-empty file "
+                              f"{cells[1]}")
+            elif _cat.is_file():
+                check_placeholders(_cat)
     if not _category_rows:
         # Every form places category files and the correspondence
         # table that opens them; a table with no category row (or
@@ -878,9 +903,10 @@ personal = re.compile(
     r"|(^|/)audit_[^/]*\.md$"
     r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
     r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*|"
-    r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)$"
-    r"|(^|/)(wallet\.dat|cookies?[^/]*|session[^/]*|"
-    r"\.aws/.*|\.ssh/.*)$"
+    r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)(/.*)?$"
+    r"|(^|/)(wallet\.dat|cookies?[^/]*|session[^/]*)(/.*)?$"
+    r"|(^|/)(\.aws(/.*)?|\.ssh(/.*)?)$"
+    r"|(^|/)__pycache__/"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
     r"sqlite-journal|sqlite3-wal|sqlite3-shm|sqlite3-journal|"
     r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)$"
@@ -1001,7 +1027,7 @@ for git_root in git_roots:
         # is a secret-named file like any other, not the kit data.
         for placed_patterns in (root / "secret_patterns.txt",
                                 (memory_dir / "secret_patterns.txt")
-                                if memory_dir is not None else None):
+                                if _memory_dir_outside_root() else None):
             if placed_patterns is not None \
                     and _same_file(name, placed_patterns):
                 return False
@@ -1091,13 +1117,13 @@ def scan_file(f):
                 tables = {r[0] for r in c.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")}
                 found = False
-                for table, cols in (("memories", "section,summary,body,source"),
-                                    ("history", "section,summary,body"),
-                                    ("search_misses", "q")):
-                    if table not in tables:
+                for table in sorted(tables):
+                    if table.startswith("mem_fts") \
+                            or table.startswith("sqlite_"):
                         continue
                     found = True
-                    for row in c.execute(f"SELECT {cols} FROM {table}"):
+                    _q = '"' + table.replace('"', '""') + '"'
+                    for row in c.execute(f"SELECT * FROM {_q}"):
                         if any(looks_secret(v) for v in row
                                if isinstance(v, str)):
                             issues.append(
@@ -1160,6 +1186,10 @@ def scan_file(f):
             issues.append(f"secret-like text in record {shown}:{n}")
 for scan_root in scan_roots:
     for f in sorted(scan_root.rglob("*")):
+        if f.is_symlink() and not f.exists() and ".git" not in f.parts:
+            unverified.append("secret scan unverified (未確認): "
+                              f"broken symlink record not scanned {f.name}")
+            continue
         if f.is_symlink() and f.is_dir() and ".git" not in f.parts:
             unverified.append("secret scan unverified (未確認): "
                               f"symlinked directory not scanned {f.name}")

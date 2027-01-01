@@ -1178,12 +1178,14 @@ r = subprocess.run([sys.executable, str(doctor), str(root19)],
                    capture_output=True, text=True)
 checks.append(("kit skill copy outside skill-library fails (index branch)",
                r.returncode == 1
-               and "kit skill placed outside skill-library "
-                   "elsewhere/reference_use/SKILL.md" in r.stdout))
+               and "kit skill placed twice reference_use" in r.stdout))
 shutil.rmtree(root19 / "elsewhere")
 _cb = root19 / "skill-library/codebase-explanation"
 shutil.copytree(real_tools.parent.parent
                 / "skills/codebase-explanation", _cb)
+with open(root19 / "skill-library/INDEX.md", "a") as f:
+    f.write("| 例 | codebase-explanation | 使用中 | 0 | "
+            "skill-library/codebase-explanation/SKILL.md |\n")
 r = subprocess.run([sys.executable, str(doctor), str(root19)],
                    capture_output=True, text=True)
 checks.append(("optional skill with original references passes",
@@ -1212,6 +1214,152 @@ checks.append(("secret destinations are one general rule, not copied lists",
                in _kit_texts["templates/AGENTS.md"]
                and not any(x in t for t in _kit_texts.values()
                            for x in _destination_lists)))
+
+# Latest review batch: every kit skill opens with the safety minimum
+# referencing the overall-rules source (destinations not copied as a
+# list); the index path column is the home record (resident placement
+# of a frequent skill is fine, a wrong/duplicate/missing row is not);
+# minimal places no kit skill including the optional one; a category
+# row pointing at the unreplaced template is a gap; secret-named
+# folders, .aws/.ssh themselves and __pycache__ are personal records;
+# a secret shape in an extra database table is scanned, and a broken
+# symlink record is unverified rather than absent.
+_kit_skills_all = sorted((real_tools.parent.parent / "skills").glob("*/SKILL.md"))
+def _opening_ok(path):
+    lines = [l for l in path.read_text().splitlines() if l.strip()]
+    h1 = next(i for i, l in enumerate(lines) if l.startswith("# "))
+    opening = lines[h1 + 1]
+    return (opening.startswith("安全側の最低限：")
+            and "すべての記録へ入れない" in opening
+            and "禁止先の正本は全体ルールの安全側の最低限" in opening
+            and "一覧を複写しない" in opening)
+checks.append(("every kit skill opens with the safety minimum",
+               len(_kit_skills_all) == 10
+               and all(_opening_ok(p) for p in _kit_skills_all)))
+_refs = sorted((real_tools.parent.parent / "skills/codebase-explanation"
+                / "references").glob("*.md"))
+checks.append(("reference prompts open with the safety minimum",
+               len(_refs) == 4 and all(
+                   "## 安全側の最低限" in "\n".join(
+                       p.read_text().splitlines()[:10]) for p in _refs)))
+root20 = pathlib.Path(tempfile.mkdtemp())
+place(root20, "最小")
+_cb20 = root20 / "codebase-explanation"
+shutil.copytree(real_tools.parent.parent / "skills/codebase-explanation",
+                _cb20)
+r = subprocess.run([sys.executable, str(doctor), str(root20)],
+                   capture_output=True, text=True)
+checks.append(("optional kit skill fails in minimal form",
+               r.returncode == 1 and "kit skills placed" in r.stdout))
+shutil.rmtree(_cb20)
+(root20 / "agents/cat.md").write_text(
+    "# <カテゴリ名>\n場面：<このファイルを開く場面>\n")
+r = subprocess.run([sys.executable, str(doctor), str(root20)],
+                   capture_output=True, text=True)
+checks.append(("unreplaced category template fails",
+               r.returncode == 1 and "placeholder cat.md" in r.stdout))
+(root20 / "agents/cat.md").write_text("")
+r = subprocess.run([sys.executable, str(doctor), str(root20)],
+                   capture_output=True, text=True)
+checks.append(("empty category file fails",
+               r.returncode == 1
+               and "category file is not a non-empty file" in r.stdout))
+root21 = pathlib.Path(tempfile.mkdtemp())
+place(root21, "部分")
+shutil.move(str(root21 / "skill-library/reference_use"),
+            str(root21 / "resident-reference_use"))
+(root21 / "resident").mkdir()
+shutil.move(str(root21 / "resident-reference_use"),
+            str(root21 / "resident/reference_use"))
+_idx21 = root21 / "skill-library/INDEX.md"
+_idx21.write_text(_idx21.read_text().replace(
+    "skill-library/reference_use/SKILL.md",
+    "resident/reference_use/SKILL.md"))
+r = subprocess.run([sys.executable, str(doctor), str(root21)],
+                   capture_output=True, text=True)
+checks.append(("resident kit skill registered by index path passes",
+               r.returncode in (0, 3)
+               and "kit skill" not in r.stdout
+               and "index path" not in r.stdout))
+_idx21.write_text(_idx21.read_text().replace(
+    "resident/reference_use/SKILL.md",
+    "skill-library/skill-intake-review/SKILL.md"))
+r = subprocess.run([sys.executable, str(doctor), str(root21)],
+                   capture_output=True, text=True)
+checks.append(("index path opening a different skill fails",
+               r.returncode == 1
+               and "index path does not open the placed kit skill "
+                   "reference_use" in r.stdout))
+_idx21.write_text(_idx21.read_text().replace(
+    "| 例 | reference_use | 使用中 | 0 | "
+    "skill-library/skill-intake-review/SKILL.md |",
+    "| 例 | reference_use | 使用中 | 0 | "
+    "resident/reference_use/SKILL.md |\n"
+    "| 例 | reference_use | 使用中 | 0 | "
+    "resident/reference_use/SKILL.md |"))
+r = subprocess.run([sys.executable, str(doctor), str(root21)],
+                   capture_output=True, text=True)
+checks.append(("kit skill registered twice in index fails",
+               r.returncode == 1
+               and "registered twice in index reference_use" in r.stdout))
+root22 = pathlib.Path(tempfile.mkdtemp())
+place(root22, "部分")
+shutil.copytree(real_tools.parent.parent / "skills/codebase-explanation",
+                root22 / "skill-library/codebase-explanation")
+r = subprocess.run([sys.executable, str(doctor), str(root22)],
+                   capture_output=True, text=True)
+checks.append(("optional skill placed but unregistered fails",
+               r.returncode == 1
+               and "not registered in index codebase-explanation"
+               in r.stdout))
+root23 = pathlib.Path(tempfile.mkdtemp())
+place(root23, "最小")
+for _rel in ("secrets/config", ".env/config", "__pycache__/x.pyc"):
+    _f = root23 / _rel
+    _f.parent.mkdir(parents=True, exist_ok=True)
+    _f.write_text("x\n")
+subprocess.run(["git", "-C", str(root23), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(root23), "add", "-f",
+                "secrets/config", ".env/config", "__pycache__/x.pyc"],
+               check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root23)],
+                   capture_output=True, text=True)
+checks.append(("secret-named folders and __pycache__ are personal",
+               r.returncode == 1
+               and "personal record tracked by git secrets/config"
+               in r.stdout
+               and "personal record tracked by git .env/config"
+               in r.stdout
+               and "personal record tracked by git __pycache__/x.pyc"
+               in r.stdout))
+(root23 / "broken.md").symlink_to(root23 / "no-such-target.md")
+r = subprocess.run([sys.executable, str(doctor), str(root23)],
+                   capture_output=True, text=True)
+checks.append(("broken symlink record is secret-scan unverified",
+               "broken symlink record not scanned broken.md" in r.stdout))
+root24 = pathlib.Path(tempfile.mkdtemp())
+place(root24, "フル")
+shutil.copy(root24 / "secret_patterns.txt",
+            root24 / "memory-db/secret_patterns.txt")
+r = subprocess.run([sys.executable, str(doctor), str(root24)],
+                   capture_output=True, text=True)
+checks.append(("tool-side secret patterns copy inside root fails",
+               r.returncode == 1
+               and "outside the recorded locations "
+                   "memory-db/secret_patterns.txt" in r.stdout))
+(root24 / "memory-db/secret_patterns.txt").unlink()
+_c24 = sqlite3.connect(root24 / "memory-db/memory.db")
+_c24.execute("CREATE TABLE extra(note TEXT)")
+_c24.execute("INSERT INTO extra VALUES(?)",
+             ("token " + "ghp_" + "A" * 24,))
+_c24.commit(); _c24.close()
+r = subprocess.run([sys.executable, str(doctor), str(root24)],
+                   capture_output=True, text=True)
+checks.append(("secret shape in extra database table fails",
+               r.returncode == 1
+               and "secret-like text in database copy memory.db"
+               in r.stdout))
+
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")
