@@ -19,7 +19,7 @@
 <table>
 <thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
 <tbody>
-<tr><td>記憶の持ち場</td><td>記憶が増えたら移行を検討する段階導入。本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れ（activeとwaiting）の完了移行・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
+<tr><td>記憶の持ち場</td><td>記憶が増えたら移行を検討する段階導入。本体はSQLite、目次ファイルは検索IDと1行だけ。時間付き事実（古い事実は消さず閉じて時点指定で引く）、類似検索、学びの振り分け、月1回の監査基準を含む。毎日定時に控え作成・期限切れ（active）の完了移行と、期限を過ぎたwaitingの報告・目次の作り直しを行い、空振り記録と使用記録、検索試験で調整する</td><td><a href="skills/sqlite_memory_index/SKILL.md">sqlite_memory_index</a><br><a href="tools/memory-db/mem.py">tools/memory-db</a><br><a href="docs/memory-db.md">docs/memory-db.md</a></td></tr>
 <tr><td>ルールのカテゴリ分け</td><td>全体には毎回必要なものと「場面とカテゴリの対応表」だけを置き、場面限定はカテゴリファイルへ分ける。宣言は入口点検表の段階に従う</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="templates/agents/category.md">templates/agents/category.md</a><br><a href="templates/intake_checklist.md">templates/intake_checklist.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 <tr><td>スキルの置き場所</td><td>場面限定はカテゴリごとの置き場所と索引へ。着手前に場面を表す語で検索し、語と結果を入口点検表の宣言の段階で宣言する</td><td><a href="templates/skill-library/INDEX.md">templates/skill-library/INDEX.md</a></td></tr>
 <tr><td>スキルの取捨選択・統合・分割</td><td>増やし続けず置き換える。省いて薄くしない。同じ内容は長所を組み合わせてより良い形を作る。矛盾を出さない。場面が違うものは使い分けを明記する</td><td><a href="skills/skill-intake-review/SKILL.md">skill-intake-review</a></td></tr>
@@ -27,7 +27,7 @@
 <tr><td>参照知識の使い方</td><td>置き分け、蒸留、場面での引き方と証跡。精査手順とは場面で使い分ける</td><td><a href="skills/reference_use/SKILL.md">reference_use</a></td></tr>
 <tr><td>運用の手順</td><td>委任の完了条件、範囲の確認、一次資料での確認、定期・無人ジョブの上限と滞留対処、使う経路での検証</td><td><a href="skills/delegate_with_fixed_completion_conditions/SKILL.md">delegate_with_fixed_completion_conditions</a><br><a href="skills/confirm_scope_before_building_structural_change/SKILL.md">confirm_scope_before_building_structural_change</a><br><a href="skills/check_primary_source_before_stating_cause/SKILL.md">check_primary_source_before_stating_cause</a><br><a href="skills/budget_shared_quota_for_periodic_jobs/SKILL.md">budget_shared_quota_for_periodic_jobs</a><br><a href="skills/verify_through_the_consumer_path/SKILL.md">verify_through_the_consumer_path</a></td></tr>
 <tr><td>仕組みの調査と説明（任意）</td><td>探索を分けて並行に調べ、仕組みを説明する。コードを扱う環境向けの任意スキル</td><td><a href="skills/codebase-explanation/SKILL.md">codebase-explanation</a></td></tr>
-<tr><td>配線の機械判定</td><td>必須ファイルの実在、置換漏れ、索引とカテゴリのpath実在、記録ファイルの形式、検索試験を件数で判定する。キット側から実行する。自動では直さない</td><td><a href="tools/doctor.py">tools/doctor.py</a></td></tr>
+<tr><td>配線の機械判定</td><td>必須ファイルの実在と実体（ファイルであること、Pythonの構文）、置換漏れ、索引とカテゴリのpath実在、記録ファイルの形式、systemd雛形の置換漏れとExecStart先、検索表の中身と検索試験を件数で判定する。キット側から実行する。自動では直さない</td><td><a href="tools/doctor.py">tools/doctor.py</a></td></tr>
 <tr><td>書き方と記録</td><td>例は環境の実例をそのまま入れず一般的な言い方へ直す。案は思いつきを並べず、効果が測れるか、手間に対して使う場面があるかを添える。ルールは出所を分け、曖昧さの削除を全面禁止や例外の新造にしない</td><td><a href="templates/AGENTS.md">templates/AGENTS.md</a><br><a href="skills/check_content_before_recording_permanent_rules/SKILL.md">check_content_before_recording_permanent_rules</a></td></tr>
 </tbody>
 </table>
@@ -66,7 +66,7 @@
 - 作業開始時：入口点検表で分類し、記憶とスキルを場面を表す語で検索する。宣言は段階化する（軽い進め方は宣言なし、通常作業は分類・検索語と結果・開いたカテゴリファイルを1行、外部作用や不可逆な作業だけ全項目。判定の正本は入口点検表）
 - スキルを取り込むとき：精査4点を確認し、既存の似たスキルと照合してから置き場所を決める（[skill-intake-review](skills/skill-intake-review/SKILL.md)）
 - 使ったスキルは使用記録へ残し、使われていないものは置き場所と索引を見直す
-- 毎日定時（記憶を取り込んだ場合）：控え作成、期限切れとvalid_to経過分（activeとwaiting）の完了移行、目次の作り直し（[docs/memory-db.md](docs/memory-db.md)）。空振り記録を見て目次の説明へ言葉を足す
+- 毎日定時（記憶を取り込んだ場合）：控え作成、期限切れ（active）とvalid_to経過分の完了移行、期限を過ぎたwaitingの報告、目次の作り直し（[docs/memory-db.md](docs/memory-db.md)）。空振り記録を見て目次の説明へ言葉を足す
 - 月1回：記憶を取り込んだ場合は記憶の監査（[sqlite_memory_index](skills/sqlite_memory_index/SKILL.md) の監査基準）と検索試験（search_test.tsv の語と期待するID）。削除は承認を得てから行う。取り込んでいない場合は、目次が常駐文脈を圧迫していないか、検索の空振りが増えていないか、記憶が手で見直せない量になっていないかを確認し、移行を検討する
 - キットの更新：適用した版（コミットまたは取得日）を記録しておき、更新時は差分だけを1ファイルずつ当て、個人の値と環境固有の直しを残す。手順は[SETUP.md](SETUP.md)の「キットを更新する」
 

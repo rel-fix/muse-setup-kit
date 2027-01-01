@@ -24,7 +24,7 @@ for form, files in forms.items():
         p.write_text(f"- 導入形：{form}、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md、スキル登録の正本：索引\n" if f == "AGENTS.md" else "# x\n")
     if f.endswith("memory.db"):
         p.unlink(); c = sqlite3.connect(p); c.execute("CREATE TABLE memories(id INTEGER, section TEXT, summary TEXT, body TEXT, status TEXT, valid_from TEXT, valid_to TEXT, uses INTEGER, last_used TEXT, updated TEXT)"); c.execute("CREATE VIRTUAL TABLE mem_fts USING fts5(summary, body, tokenize='trigram')")
-        c.execute("CREATE VIRTUAL TABLE memories_fts USING fts5(summary, body, tokenize='trigram')"); c.commit(); c.close()
+        c.commit(); c.close()
     ok = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
     checks.append((f"{form} complete passes", ok.returncode == 0))
@@ -66,6 +66,32 @@ checks.append(("completed form passes", r.returncode == 0))
 (root / "AGENTS.md").write_text("- 導入形：不明形、todoの置き場所：todo.md、スキル登録の正本：登録側\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("invalid form fails", r.returncode == 1 and "invalid introduction form" in r.stdout))
+
+# Unindexed row: a memory present in memories but absent from mem_fts
+# must be reported; a valid search-test row over an indexed memory passes.
+root = pathlib.Path(tempfile.mkdtemp())
+for f in forms["フル"]:
+    p = root / f
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("- 導入形：フル、記憶ツールの置き場所：memory-db、todoの置き場所：todo.md、スキル登録の正本：索引\n" if f == "AGENTS.md" else "# x\n")
+dbp = root / "memory-db/memory.db"; dbp.unlink()
+c = sqlite3.connect(dbp)
+c.execute("CREATE TABLE memories(id INTEGER, section TEXT, summary TEXT, body TEXT, status TEXT, valid_from TEXT, valid_to TEXT, uses INTEGER, last_used TEXT, updated TEXT)")
+c.execute("CREATE VIRTUAL TABLE mem_fts USING fts5(summary, body, tokenize='trigram')")
+c.execute("INSERT INTO memories VALUES(1,'s','記憶の要約','記憶の本文','active',NULL,NULL,0,NULL,NULL)")
+c.execute("INSERT INTO mem_fts(rowid,summary,body) VALUES(1,'記憶の要約','記憶の本文')")
+c.commit(); c.close()
+(root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶の要約\t1\tx\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("valid search test row passes", r.returncode == 0))
+c = sqlite3.connect(dbp)
+c.execute("INSERT INTO memories VALUES(2,'s','未索引の要約','未索引の本文','active',NULL,NULL,0,NULL,NULL)")
+c.commit(); c.close()
+r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("unindexed row fails", r.returncode == 1 and "mem_fts contents differ" in r.stdout))
+(root / "memory-db/memory-db-daily.service").write_text("[Service]\nExecStart=/usr/bin/python3 /path/to/muse-setup-kit/tools/memory-db/daily.py\n")
+r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
+checks.append(("systemd placeholder fails", r.returncode == 1 and "systemd placeholder" in r.stdout))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)

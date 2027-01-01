@@ -100,8 +100,8 @@ w4 = mem.add("s", "valid_to経過待ち", "x", status="waiting")
 mem.close(w4, valid_to="2000-01-01")
 mem.reorg()
 checks.append(("waiting past valid_to expires", mem.show(w4)[7] == "done"))
-checks.append(("waiting past deadline expires, future stays",
-               mem.show(w2)[7] == "done" and mem.show(w3)[7] == "waiting"))
+checks.append(("waiting past deadline is reported, not completed",
+               mem.show(w2)[7] == "waiting" and mem.show(w3)[7] == "waiting"))
 
 # Legacy schema: an older DB has search_misses(q, at) with no created
 # column. Opening it must migrate in place (backfilling created from at)
@@ -183,6 +183,20 @@ fid = mem.add("事実", "将来の事実", "将来本文", valid_from="2999-01-0
 checks.append(("future valid_from excluded",
                fid not in [r[0] for r in mem.search("将来本文")]
                and fid not in [r[0] for r in mem.index()]))
+
+# Legacy history(id, body, at) with no FTS table: opening must migrate
+# history and retrofit the FTS index over existing rows.
+legacy2 = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+lc = sqlite3.connect(legacy2)
+lc.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY, section TEXT, summary TEXT, body TEXT, created TEXT, updated TEXT, deadline TEXT, status TEXT, source TEXT, uses INTEGER, last_used TEXT)")
+lc.execute("INSERT INTO memories VALUES(1,'事実','旧形式の要約','旧形式の本文','2026-01-01T00:00:00','2026-01-01T00:00:00',NULL,'active',NULL,0,NULL)")
+lc.execute("CREATE TABLE history(id INTEGER, body TEXT, at TEXT)")
+lc.execute("INSERT INTO history VALUES(1,'書き換え前の本文','2026-01-02T00:00:00')")
+lc.commit(); lc.close()
+mem.DB = legacy2
+checks.append(("legacy history migrates and FTS retrofits",
+               1 in [r[0] for r in mem.search_fts("旧形式の本文")]
+               and mem.conn().execute("SELECT memory_id, summary, recorded_at FROM history").fetchone() == (1, "旧形式の要約", "2026-01-02T00:00:00")))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

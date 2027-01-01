@@ -67,7 +67,8 @@ def _ensure_columns(c, table, columns):
     return existing
 
 def conn():
-    c = sqlite3.connect(DB)
+    c = sqlite3.connect(DB, timeout=5)
+    c.execute("PRAGMA busy_timeout=5000")
     version = c.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         c.close()
@@ -82,7 +83,11 @@ def conn():
     c.execute("UPDATE memories SET recorded_at=COALESCE(recorded_at, created),"
               " valid_from=COALESCE(valid_from, created)"
               " WHERE recorded_at IS NULL OR valid_from IS NULL")
+    had_fts = c.execute("SELECT 1 FROM sqlite_master WHERE name='mem_fts'").fetchone()
     c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(summary, body, content='memories', content_rowid='id', tokenize='trigram')")
+    if not had_fts or {(r[0], r[1], r[2]) for r in c.execute("SELECT rowid, summary, body FROM mem_fts")} != {(r[0], r[1], r[2]) for r in c.execute("SELECT id, summary, body FROM memories")}:
+        # Retrofit over existing rows (or drift): index the content table.
+        c.execute("INSERT INTO mem_fts(mem_fts) VALUES('rebuild')")
     c.execute("CREATE TABLE IF NOT EXISTS search_misses(q TEXT, created TEXT)")
     old_misses = _ensure_columns(c, "search_misses", {"q": "TEXT", "created": "TEXT"})
     if "at" in old_misses:  # older local schema: search_misses(q, at)
@@ -94,6 +99,12 @@ def conn():
         if "at" in old_history:
             c.execute("UPDATE history SET changed=COALESCE(changed, at),"
                       " recorded_at=COALESCE(recorded_at, at)")
+    # Legacy history rows may lack section/summary/valid interval: fill
+    # what the current row still knows; the rest stays NULL, not invented.
+    c.execute("UPDATE history SET section=COALESCE(section,(SELECT section FROM memories WHERE memories.id=history.memory_id)),"
+              " summary=COALESCE(summary,(SELECT summary FROM memories WHERE memories.id=history.memory_id)),"
+              " recorded_at=COALESCE(recorded_at, changed), valid_to=COALESCE(valid_to, changed)"
+              " WHERE section IS NULL OR summary IS NULL OR recorded_at IS NULL OR valid_to IS NULL")
     c.execute("CREATE TABLE IF NOT EXISTS relations(a INTEGER, b INTEGER, kind TEXT)")
     for _tbl, _cols in (("memories", ("created","updated","deadline","valid_from","valid_to","recorded_at","last_used")),
                         ("history", ("valid_from","valid_to","recorded_at","changed"))):
@@ -463,9 +474,18 @@ def touch(i):
 
 def reorg():
     c = conn(); now = _now()
+    # waiting is a decision pending: a passed deadline is reported, not
+    # auto-completed. Only an ended fact (valid_to passed) closes it.
+    overdue_waiting = [r[0] for r in c.execute(
+        "SELECT id FROM memories WHERE status='waiting'"
+        " AND deadline IS NOT NULL AND deadline < ?"
+        " AND (valid_to IS NULL OR valid_to > ?)",
+        (datetime.date.today().isoformat(), now))]
+    if overdue_waiting:
+        print("waiting past deadline (not completed):", overdue_waiting)
     ids = [r[0] for r in c.execute(
         "SELECT id FROM memories WHERE status IN ('active','waiting') AND"
-        " ((deadline IS NOT NULL AND deadline < ?)"
+        " ((status='active' AND deadline IS NOT NULL AND deadline < ?)"
         "  OR (valid_to IS NOT NULL AND valid_to <= ?))",
         (datetime.date.today().isoformat(), now))]
     for i in ids:

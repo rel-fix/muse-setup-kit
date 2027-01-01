@@ -11,3 +11,9 @@ missed_openings.tsv
 evaluation_list.md
 search_test.tsv
 __pycache__/
+*.bak
+audit_*.md
+*.daily.lock
+log_copies.tsv
+aggregation_start.txt
+MEMORY.md.*.bak

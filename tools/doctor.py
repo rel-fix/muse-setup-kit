@@ -82,6 +82,13 @@ if form == "full":
         required += [memory_dir / "mem.py", memory_dir / "daily.py",
                      memory_dir / "search_test.tsv", memory_dir / "memory.db"]
 for f in required:
+    if f.exists() and not f.is_file():
+        issues.append(f"required path is not a file {f}")
+    if f.suffix == ".py" and f.is_file():
+        try:
+            compile(f.read_text(errors="replace"), str(f), "exec")
+        except SyntaxError as e:
+            issues.append(f"python syntax error {f.name}: {e}")
     if not f.exists():
         try:
             name = f.relative_to(root)
@@ -156,6 +163,17 @@ if evaluation.exists():
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if len(cells) >= 2 and cells[1] not in ("候補", "精査済み", "取り込み済み", "見送り"):
                 issues.append(f"evaluation status {evaluation.name}:{n} {cells[1]}")
+
+# systemd units, when placed: no template placeholder may remain and the
+# ExecStart target must exist.
+for unit in sorted(root.rglob("*.service")) + sorted(root.rglob("*.timer")):
+    text = unit.read_text(errors="replace")
+    if "/path/to/" in text:
+        issues.append(f"systemd placeholder not replaced {unit.relative_to(root)}")
+    for line in re.findall(r"^ExecStart=(.*)$", text, re.M):
+        for target in line.split():
+            if target.startswith("/") and not pathlib.Path(target).exists():
+                issues.append(f"systemd ExecStart target missing {unit.name} {target}")
 
 # Search test: format always; expectations only with a database, read-only.
 test_tsvs = list(root.rglob("search_test.tsv"))
