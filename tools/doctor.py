@@ -17,15 +17,17 @@ enablement and whether the daily timer is actually firing are only
 judged when the unit sits in a systemd unit directory and systemd
 answers, otherwise they are reported as unverified (未確認), not as
 passed. Safety/429 wording has one source of truth (the overall
-rules); doctor does not re-judge every skill for copied keywords,
-but does check the overall rules actually carry the 429
-discrimination. Placed scripts are executed only when they match
-the kit originals: a mismatched script is reported, never run.
+rules); doctor does not keyword-judge the 429 discrimination (that
+repeatedly passed on word presence alone), so it is reported as
+unverified for a manual check against the overall rules. Secret
+patterns likewise have one source: they are read (parsed, not
+executed) from the kit mem.py original, not copied here.
+Placed scripts are executed only when they match the kit originals: a mismatched script is reported, never run.
 Exit code: 0 = checked and clean, 1 = issues found, 2 = usage
 error, 3 = no issues but something is unverified (未確認), so an
 unverified item never reads as a pass to a caller.
 """
-import argparse, datetime, os, pathlib, re, shlex, shutil, sqlite3, subprocess, sys, tempfile
+import argparse, ast, datetime, os, pathlib, re, shlex, shutil, sqlite3, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root", nargs="?", default=".")
@@ -102,6 +104,24 @@ if explicit_form and recorded_form and explicit_form != recorded_form:
     issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
     notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
 notes.append(f"form: {form}")
+if agents.exists():
+    # Each header record field appears exactly once: a second,
+    # contradictory record must not be silently ignored (first match
+    # would otherwise win and the branch checks would judge a
+    # different environment than the one recorded later).
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    for label in ("導入形", "記憶の正本", "キットの版", "記憶ツールの置き場所",
+                  "記憶目次の置き場所", "記憶の日次処理の配線",
+                  "todoの置き場所", "スキル登録の正本", "ログの許す置き場所"):
+        if len(re.findall(re.escape(label) + r"[:：]", header)) > 1:
+            issues.append(f"header record duplicated: {label}")
+    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
+    if m and m.group(1) == "登録側":
+        # The registry entity lives outside the placed folder; doctor
+        # cannot mechanically verify it, so it stays unverified
+        # (未確認, exit 3) for a visual check, never a silent pass.
+        unverified.append("skill registry unverified (未確認): "
+                          "registry-side placement is a visual check")
 
 required = [agents, intake]
 if form in ("partial", "full"):
@@ -137,11 +157,16 @@ if form == "minimal" and agents.exists():
         elif label == "todoの置き場所" and not (
                 m.group(1).endswith("todo.md") or m.group(1) == "既存のタスク管理"):
             issues.append(f"invalid todo location: {m.group(1)}")
-if form in ("partial", "full") and agents.exists():
+        elif label == "スキル登録の正本" and m.group(1) == "索引":
+            required += [index, usage, evaluation, missed]
+        elif label == "todoの置き場所" and m.group(1).endswith("todo.md"):
+            todo_path = pathlib.Path(m.group(1))
+            required.append(todo_path if todo_path.is_absolute()
+                            else root / todo_path)
+if agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not re.search(r"ログの許す置き場所[:：]\s*[^\s、<]+", header):
         issues.append("log location not recorded in AGENTS.md")
-    pass  # kit version is required for every form, checked below
 if agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not re.search(r"キットの版[:：]\s*[^\s、<]+", header):
@@ -174,11 +199,14 @@ if agents.is_file():
     _agents_text = agents.read_text(errors="replace")
     if "安全側の最低限" not in _agents_text:
         issues.append("overall rules lack the safety minimum section")
-    # 429 discrimination lives in the overall rules only; if that one
-    # source lacks it, every skill reference points at nothing.
-    if not ("429" in _agents_text and "枠切れ" in _agents_text
-            and "制限兆候" in _agents_text):
-        issues.append("overall rules lack the 429 discrimination")
+    else:
+        # 429 discrimination lives in the overall rules only. Doctor
+        # used to keyword-judge it and passed on word presence alone
+        # (429単体判定); that check is cut and the discrimination is
+        # a manual check, reported unverified so it never reads as
+        # a pass.
+        unverified.append("429 discrimination unverified (未確認): "
+                          "manual check against the overall rules")
 
 # Tool identity and execution, instead of static shape judgement.
 # Placed tools must match the kit originals beside this script; a
@@ -566,6 +594,34 @@ def effective_sections(unit):
                     merged[section].append((key, value))
     return merged, "\n".join(texts)
 
+def is_daily_calendar(cal):
+    # Effectively daily: fires at least once every day. "daily", a
+    # bare time, or *-*-* with a time (optionally all weekdays).
+    # weekly/monthly/yearly, a single weekday, or a fixed day of the
+    # month are not daily wiring, however valid the calendar is.
+    cal = cal.strip()
+    if cal == "daily":
+        return True
+    parts = cal.split()
+    if parts and re.fullmatch(r"[A-Za-z]{3}(\.\.[A-Za-z]{3})?"
+                              r"(,[A-Za-z]{3}(\.\.[A-Za-z]{3})?)*", parts[0]):
+        days = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+        covered = set()
+        for item in parts[0].split(","):
+            if ".." in item:
+                a, b = item.split("..")
+                order = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                if a in order and b in order:
+                    covered |= set(order[order.index(a):order.index(b) + 1])
+            else:
+                covered.add(item)
+        if covered != days:
+            return False
+        parts = parts[1:]
+    if parts and re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", parts[0]):
+        return True  # bare time fires every day
+    return bool(parts) and parts[0] == "*-*-*"
+
 for unit in units:
     text = unit.read_text(errors="replace")
     try:
@@ -664,6 +720,13 @@ for unit in units:
         unit_refs = unit_values(sections, "Timer", "Unit")[-1:]  # last wins
         if unit_refs and not unit_refs[0].endswith(".service"):
             issues.append(f"systemd timer Unit is not a service {unit.name}")
+        if unit.name == "memory-db-daily.timer":
+            if calendars and not any(is_daily_calendar(c) for c in calendars):
+                issues.append("systemd daily timer is not effectively daily "
+                              f"{unit.name} {calendars}")
+            if unit_refs and unit_refs[0] != "memory-db-daily.service":
+                issues.append("systemd daily timer does not target the daily "
+                              f"service {unit.name} {unit_refs[0]}")
         service = unit.parent / (unit_refs[0] if unit_refs else unit.stem + ".service")
         if not service.exists():
             issues.append(f"systemd timer without service {unit.name}")
@@ -705,9 +768,15 @@ for unit in units:
             continue
         props = dict(line.split("=", 1) for line in shown.stdout.splitlines()
                      if "=" in line)
+        if shown.returncode != 0 or "ActiveState" not in props:
+            unverified.append(f"systemd timer liveness unverified (未確認): {unit.name}")
+            continue
         if props.get("ActiveState") in ("inactive", "failed"):
             issues.append(f"systemd timer not active {unit.name}"
                           f" {props['ActiveState']}")
+        elif props.get("ActiveState") != "active":
+            unverified.append(f"systemd timer liveness unverified (未確認): "
+                              f"{unit.name} {props.get('ActiveState')}")
         last = props.get("LastTriggerUSec", "").strip()
         if not last or last in ("0", "n/a"):
             unverified.append(f"systemd timer last trigger unverified (未確認):"
@@ -734,10 +803,10 @@ personal = re.compile(
     r"aggregation_start\.txt|memory_backup_[^/]*)$"
     r"|(^|/)audit_[^/]*\.md$"
     r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
-    r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*\.(json|txt|ya?ml)|"
+    r"[^/]*credentials[^/]*|[^/]*secret[^/]*|[^/]*token[^/]*|"
     r"auth\.json|id_rsa[^/]*|id_ed25519[^/]*|[^/]*private[_-]?key[^/]*)$"
-    r"|(^|/)(wallet\.dat|cookies?\.txt|session[^/]*\.json|"
-    r"\.aws/credentials|\.ssh/[^/]*)$"
+    r"|(^|/)(wallet\.dat|cookies?[^/]*|session[^/]*|"
+    r"\.aws/[^/]*|\.ssh/[^/]*)$"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
     r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)$"
     r"|(^|/)[^/]*export[^/]*\.jsonl$", re.I)
@@ -753,14 +822,22 @@ for start_dir in [root, memory_dir, index_file.parent if index_file else None]:
             break
 for git_root in git_roots:
     try:
-        tracked = subprocess.run(["git", "-C", str(git_root), "ls-files"],
-                                 capture_output=True, text=True,
-                                 timeout=10).stdout.splitlines()
-        untracked = subprocess.run(
+        _tracked = subprocess.run(["git", "-C", str(git_root), "ls-files"],
+                                  capture_output=True, text=True, timeout=10)
+        _untracked = subprocess.run(
             ["git", "-C", str(git_root), "ls-files", "--others",
              "--exclude-standard"],
-            capture_output=True, text=True, timeout=10).stdout.splitlines()
+            capture_output=True, text=True, timeout=10)
+        if _tracked.returncode != 0 or _untracked.returncode != 0:
+            raise OSError("git ls-files failed")
+        tracked = _tracked.stdout.splitlines()
+        untracked = _untracked.stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired):
+        # A git repository covers the placed folder but git cannot be
+        # read: personal-record exclusion is unverified (未確認,
+        # exit 3), not a silent pass on empty lists.
+        unverified.append("personal record exclusion unverified (未確認): "
+                          f"git check failed {git_root}")
         tracked, untracked = [], []
     for name in tracked:
         if not name.startswith("templates/") and personal.search(name):
@@ -769,33 +846,29 @@ for git_root in git_roots:
         if not name.startswith("templates/") and personal.search(name):
             issues.append(f"personal record not ignored by git {name}")
 
-secret_patterns = [re.compile(x) for x in (
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bghp_[A-Za-z0-9]{20,}\b",
-    r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-    r"\bsk-[A-Za-z0-9_-]{20,}\b",
-    r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
-    r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}",
-    r"\bAIza[0-9A-Za-z_-]{20,}\b",
-    r"\bglpat-[A-Za-z0-9_-]{20,}\b",
-    r"\bnpm_[A-Za-z0-9]{20,}\b",
-    r"\bpypi-[A-Za-z0-9_-]{20,}\b",
-    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
-    r"(?i)\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s]{8,}",
-    r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
-    r"AGE-SECRET-KEY-[A-Z0-9]{20,}",
-    r"\bsk-(?:proj|ant|live)-[A-Za-z0-9_-]{16,}\b",
-    r"\bya29\.[A-Za-z0-9_-]{20,}\b",
-    r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+",
-    r"https://(?:discord|discordapp)\.com/api/webhooks/\d+/[A-Za-z0-9_-]+",
-    r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b",
-    r"(?i)\bAuthorization\s*:\s*(?:Basic|Bearer)\s+\S+",
-    r"(?i)\b(?:cookie|session|passwd|password|api[_-]?key|access[_-]?token|"
-    r"client[_-]?secret|auth[_-]?token)\s*[:=]\s*[^\s]{8,}",
-    r"(?:パスワード|秘密鍵|アクセスキー)\s*[:：]\s*[^\s]{4,}",
-    r"[?&](?:token|api[_-]?key|access_token|password)=[^&\s]{8,}",
-)]
+def _load_secret_patterns():
+    # One source of truth: parse (never execute) the pattern list
+    # from the kit mem.py original beside this script. A copied list
+    # here drifted from the entrance guard in mem.py; deriving it
+    # makes drift impossible. If the original is unavailable the
+    # secret scan is unverified, not silently empty.
+    original = kit_dir / "memory-db" / "mem.py"
+    try:
+        tree = ast.parse(original.read_text(errors="replace"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(
+                    getattr(t, "id", "") == "_SECRET_PATTERNS"
+                    for t in node.targets):
+                return [re.compile(x) for x in
+                        ast.literal_eval(node.value.generators[0].iter)]
+    except (OSError, SyntaxError, ValueError):
+        pass
+    unverified.append("secret scan unverified (未確認): "
+                      "kit mem.py original unavailable")
+    return []
+
+secret_patterns = _load_secret_patterns()
+
 def looks_secret(text):
     return any(p.search(text or "") for p in secret_patterns)
 
@@ -806,7 +879,11 @@ for scan_root in scan_roots:
     for f in sorted(scan_root.rglob("*")):
         if not f.is_file() or ".git" in f.parts or f.resolve() in scanned:
             continue
+        if memory_dir is not None and f.parent.resolve() == memory_dir.resolve() \
+                and f.name in ("mem.py", "daily.py", "test_mem.py"):
+            continue  # identity-checked tools carry the pattern list itself
         if f.suffix.lower() not in (".md", ".tsv", ".txt", ".json",
+                                     ".jsonl", ".py", ".sh",
                                      ".yaml", ".yml", ".toml", ".log",
                                      ".service", ".timer", ".conf") \
                 and not f.name.startswith(".env"):

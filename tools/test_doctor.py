@@ -96,8 +96,10 @@ def header_for(form):
             "記憶目次の置き場所：memory-db/MEMORY_index.md、"
             "記憶の日次処理の配線：既存の定期実行、"
             if form == "フル" else "")
+    todo = "既存のタスク管理" if form == "最小" else "todo.md"
+    registry = "登録側" if form == "最小" else "索引"
     return (f"- 導入形：{form}、記憶の正本：{source}、キットの版：test、{tool}"
-            "todoの置き場所：todo.md、スキル登録の正本：索引、"
+            f"todoの置き場所：{todo}、スキル登録の正本：{registry}、"
             "ログの許す置き場所：logs\n"
             "## 安全側の最低限\n承認・秘密・外部コンテンツ・制限兆候。429は枠切れと制限兆候を見分ける。\n"
             "## 場面とカテゴリの対応\n"
@@ -520,22 +522,90 @@ r = subprocess.run([sys.executable, str(doctor), str(root3)],
 checks.append(("unignored memory export fails",
                r.returncode == 1 and "not ignored by git" in r.stdout))
 (root3 / "memory_export.jsonl").unlink()
+shutil.rmtree(root3 / ".git")  # isolate the 429 check from git findings
 (root3 / "AGENTS.md").write_text(
     header_for("フル").replace("429は枠切れと制限兆候を見分ける。", ""))
 r = subprocess.run([sys.executable, str(doctor), str(root3)],
                    capture_output=True, text=True, env=env)
-checks.append(("overall rules without 429 discrimination fails",
-               r.returncode == 1 and "429 discrimination" in r.stdout))
-import ast as _ast
-def _secret_tuple(path, name):
-    tree = _ast.parse(pathlib.Path(path).read_text())
-    for node in _ast.walk(tree):
-        if isinstance(node, _ast.Assign) and any(
-                getattr(t, "id", "") == name for t in node.targets):
-            return _ast.literal_eval(node.value.generators[0].iter)
-checks.append(("secret pattern lists in doctor and mem.py match",
-               _secret_tuple(doctor, "secret_patterns")
-               == _secret_tuple(real_tools / "mem.py", "_SECRET_PATTERNS")))
+checks.append(("429 discrimination is manual unverified, not keyword-judged",
+               r.returncode == 3 and "429 discrimination unverified" in r.stdout))
+checks.append(("secret patterns have one source in mem.py",
+               "_load_secret_patterns" in doctor.read_text()
+               and "secret_patterns = [re.compile" not in doctor.read_text()))
+
+# Daily timer must be effectively daily and target the daily
+# service; duplicate header records, registry-side placement, and a
+# failing git check are reported (unverified where not decidable).
+root4 = pathlib.Path(tempfile.mkdtemp())
+place(root4, "フル")
+make_db(root4 / "memory-db/memory.db",
+        [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root4 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root4 / "memory-db/search_test.tsv").write_text(
+    "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
+(root4 / "memory-db/memory-db-daily.service").write_text(
+    "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
+    + str(root4 / "memory-db/daily.py") + "\n")
+(root4 / "memory-db/memory-db-daily.timer").write_text(
+    "[Unit]\n[Timer]\nOnCalendar=weekly\n[Install]\n"
+    "WantedBy=timers.target\n")
+r = subprocess.run([sys.executable, str(doctor), str(root4)],
+                   capture_output=True, text=True)
+checks.append(("weekly daily timer fails",
+               r.returncode == 1 and "not effectively daily" in r.stdout))
+(root4 / "memory-db/memory-db-daily.timer").write_text(
+    "[Unit]\n[Timer]\nOnCalendar=Mon *-*-* 04:00\n[Install]\n"
+    "WantedBy=timers.target\n")
+r = subprocess.run([sys.executable, str(doctor), str(root4)],
+                   capture_output=True, text=True)
+checks.append(("weekday-only daily timer fails",
+               r.returncode == 1 and "not effectively daily" in r.stdout))
+(root4 / "memory-db/memory-db-daily.timer").write_text(
+    "[Unit]\n[Timer]\nOnCalendar=daily\nUnit=other.service\n"
+    "[Install]\nWantedBy=timers.target\n")
+(root4 / "memory-db/other.service").write_text(
+    "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n")
+r = subprocess.run([sys.executable, str(doctor), str(root4)],
+                   capture_output=True, text=True)
+checks.append(("daily timer targeting other service fails",
+               r.returncode == 1 and "does not target the daily" in r.stdout))
+(root4 / "memory-db/memory-db-daily.timer").write_text(
+    "[Unit]\n[Timer]\nOnCalendar=*-*-* 04:00\n[Install]\n"
+    "WantedBy=timers.target\n")
+r = subprocess.run([sys.executable, str(doctor), str(root4)],
+                   capture_output=True, text=True)
+checks.append(("daily calendar passes the daily check",
+               "not effectively daily" not in r.stdout))
+(root4 / "AGENTS.md").write_text(
+    header_for("フル") + "- 導入形：最小\n")
+r = subprocess.run([sys.executable, str(doctor), str(root4)],
+                   capture_output=True, text=True)
+checks.append(("duplicate header record fails",
+               r.returncode == 1 and "header record duplicated" in r.stdout))
+# Registry-side placement is unverified (exit 3), never a silent pass.
+root5 = pathlib.Path(tempfile.mkdtemp())
+(root5 / "agents").mkdir(); (root5 / "agents/cat.md").write_text("# カテゴリ\n")
+(root5 / "AGENTS.md").write_text(reg_header)
+(root5 / "intake_checklist.md").write_text(contents["intake_checklist.md"])
+(root5 / "todo.md").write_text(contents["todo.md"])
+r = subprocess.run([sys.executable, str(doctor), str(root5)],
+                   capture_output=True, text=True)
+checks.append(("registry-side is unverified exit 3",
+               r.returncode == 3 and "skill registry unverified" in r.stdout))
+# A git repository covering the folder with a failing git check is
+# unverified, not a pass on empty file lists.
+(root5 / ".git").mkdir()
+fakebin = pathlib.Path(tempfile.mkdtemp())
+(fakebin / "git").write_text("#!/bin/sh\nexit 1\n")
+(fakebin / "git").chmod(0o755)
+env = dict(__import__("os").environ,
+           PATH=str(fakebin) + ":" + __import__("os").environ["PATH"])
+r = subprocess.run([sys.executable, str(doctor), str(root5)],
+                   capture_output=True, text=True, env=env)
+checks.append(("failing git check is unverified exit 3",
+               r.returncode == 3
+               and "personal record exclusion unverified" in r.stdout))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)

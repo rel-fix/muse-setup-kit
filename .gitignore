@@ -5,9 +5,8 @@
 # only when sharing is intended.
 memory.db
 memory_backup_*.db
-MEMORY_index.md
-MEMORY.md
-MEMORY.md.*.bak
+MEMORY*.md
+MEMORY*.md.*.bak
 usage.tsv
 missed_openings.tsv
 evaluation_list.md
@@ -15,7 +14,7 @@ search_test.tsv
 log_copies.tsv
 aggregation_start.txt
 audit_*.md
-/todo.md
+todo.md
 __pycache__/
 *.bak
 *.daily.lock
@@ -57,11 +56,8 @@ auth.json
 *.gpg
 *.asc
 wallet.dat
-cookies.txt
-session*.json
+cookies*
+session*
 .aws/
-*token*.json
-*token*.txt
-*token*.yaml
-*token*.yml
+*token*
 *export*.jsonl

@@ -454,6 +454,33 @@ checks.append(("import into non-empty DB leaves readable backup",
                bool(_bp and _bp[0] and _bp[0].exists())
                and sqlite3.connect(f"file:{_bp[0]}?mode=ro", uri=True)
                .execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
+# Import stops on an unreadable existing database instead of
+# treating it as empty, and relations are validated against the
+# existing database (second successor / cycle import nothing).
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+mem.DB.write_bytes(b"not a database at all, but non-empty")
+try:
+    mem.import_rows([{"section": "事実", "summary": "要約", "body": "本文"}])
+    unreadable_ok = False
+except ValueError:
+    unreadable_ok = mem.DB.read_bytes().startswith(b"not a database")
+checks.append(("import stops on unreadable existing database", unreadable_ok))
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+_a = mem.add("事実", "既存A", "本文Aです")
+_b = mem.add("事実", "既存B", "本文Bです")
+mem.relate(_a, _b)
+try:
+    mem.import_rows([
+        {"id": 10, "section": "事実", "summary": "新C", "body": "本文Cです"},
+        {"id": 11, "section": "事実", "summary": "旧D", "body": "本文Dです"},
+        {"_type": "relation", "a": 10, "b": 11, "kind": "supersedes"},
+        {"_type": "relation", "a": 11, "b": 10, "kind": "supersedes"}])
+    cycle_ok = False
+except ValueError:
+    cycle_ok = mem.conn().execute(
+        "SELECT COUNT(*) FROM memories").fetchone()[0] == 2
+checks.append(("import relation cycle imports nothing", cycle_ok))
+
 # Secret shapes beyond the old list are refused at the entrance.
 for shape in ("sk-proj-" + "A" * 24, "パスワード：hunter2secret",
               "https://example.com/?token=" + "A" * 16):

@@ -925,25 +925,61 @@ def export_rows():
         c.close()
 
 def _pre_import_backup():
-    """Back up a non-empty existing DB before import; return path/None."""
-    if not DB.exists():
+    """Back up an existing DB before import; return path/None.
+
+    Any existing non-empty database file is backed up first, even if
+    memories is empty but history/relations/search_misses hold rows.
+    An unreadable existing database stops the import instead of
+    being treated as empty and written over. The backup is created
+    exclusively and verified readable with the same memory count
+    before the import proceeds.
+    """
+    if not DB.exists() or DB.stat().st_size == 0:
         return None
     c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
-        try:
-            count = c.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
-        except sqlite3.Error:
-            count = 0
-        if not count:
+        tables = {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        counts = {}
+        for table in ("memories", "history", "relations", "search_misses"):
+            if table in tables:
+                counts[table] = c.execute(
+                    f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        if not any(counts.values()):
             return None
         stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
-        dest_path = DB.parent / f"memory_backup_preimport_{stamp}_{os.getpid()}.db"
-        dest = sqlite3.connect(dest_path)
+        for n in range(100):
+            dest_path = DB.parent / (
+                f"memory_backup_preimport_{stamp}_{os.getpid()}_{n}.db")
+            try:
+                fd = os.open(dest_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            break
+        else:
+            raise ValueError("pre-import backup name collision")
         try:
-            c.backup(dest)
-        finally:
-            dest.close()
+            dest = sqlite3.connect(dest_path)
+            try:
+                c.backup(dest)
+            finally:
+                dest.close()
+            check = sqlite3.connect(f"file:{dest_path}?mode=ro", uri=True)
+            try:
+                if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok" \
+                        or check.execute(
+                            "SELECT COUNT(*) FROM memories").fetchone()[0] \
+                        != counts.get("memories", 0):
+                    raise ValueError("pre-import backup is not readable")
+            finally:
+                check.close()
+        except BaseException:
+            dest_path.unlink(missing_ok=True)
+            raise
         return dest_path
+    except sqlite3.Error as e:
+        raise ValueError(f"existing database unreadable, import stopped: {e}")
     finally:
         c.close()
 
@@ -971,6 +1007,9 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
             if unknown:
                 raise ValueError(f"import row {n} unknown fields: {sorted(unknown)}")
             _require_id(row.get("memory_id"))
+            for f in ("section", "summary"):
+                if row.get(f) is not None and not isinstance(row.get(f), str):
+                    raise ValueError(f"import row {n} history {f} is not text")
             _require_text(f"import row {n} body", row.get("body"))
             _check_secret(allow_secret, row.get("section"),
                           row.get("summary"), row.get("body"))
@@ -999,6 +1038,8 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
             raise ValueError(f"import row {n} has unknown fields: {sorted(unknown)}")
         for f in ("section", "summary", "body"):
             _require_text(f"import row {n} {f}", row.get(f))
+        if row.get("source") is not None and not isinstance(row.get("source"), str):
+            raise ValueError(f"import row {n} source is not text")
         status = row.get("status") or "active"
         if status not in ("active", "waiting", "done"):
             raise ValueError(f"import row {n} bad status: {status}")
@@ -1063,9 +1104,33 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
                  row.get("summary"), row["body"], dates["changed"],
                  dates["valid_from"], dates["valid_to"],
                  dates["recorded_at"]))
-        for row in relation_rows:
+        # Relations must stay valid against the existing database
+        # too: no duplicate/reverse pair, no second successor for
+        # the same old fact, and no cycle through existing rows.
+        existing_rel = {(a, b) for a, b in c.execute(
+            "SELECT a,b FROM relations WHERE kind='supersedes'")}
+        new_rel = [(by_old[r["a"]], by_old[r["b"]]) for r in relation_rows]
+        successors = {b for _a, b in existing_rel}
+        for a, b in new_rel:
+            if (a, b) in existing_rel or (b, a) in existing_rel:
+                raise ValueError("import relation already exists")
+            if b in successors:
+                raise ValueError("import relation gives a second successor")
+            successors.add(b)
+        graph = {}
+        for a, b in existing_rel | set(new_rel):
+            graph.setdefault(a, []).append(b)
+        for start in graph:
+            seen, stack = set(), list(graph[start])
+            while stack:
+                x = stack.pop()
+                if x == start:
+                    raise ValueError("import relation cycle")
+                if x not in seen:
+                    seen.add(x); stack += graph.get(x, [])
+        for a, b in new_rel:
             c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,?)",
-                      (by_old[row["a"]], by_old[row["b"]], row["kind"]))
+                      (a, b, "supersedes"))
         c.commit(); return mapping
     except BaseException:
         c.rollback(); raise
