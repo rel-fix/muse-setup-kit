@@ -4,7 +4,7 @@
 # search test, todo, audit reports, log-copy ledger). Remove a line
 # only when sharing is intended.
 memory.db
-memory_backup_*.db
+memory_backup_*
 MEMORY*.md
 MEMORY*.md.*.bak
 usage.tsv
@@ -26,6 +26,10 @@ __pycache__/
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 *.tmp
 *.lock
 *.log
@@ -56,8 +60,9 @@ auth.json
 *.gpg
 *.asc
 wallet.dat
+cookie*
 cookies*
 session*
 .aws/
 *token*
-*export*.jsonl
+*.jsonl

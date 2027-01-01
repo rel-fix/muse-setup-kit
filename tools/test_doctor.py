@@ -79,6 +79,13 @@ def place(root, form):
                     / "SKILL.md").read_text()
             (d / "SKILL.md").write_text(
                 text.replace("<memory-db>", "memory-db"))
+    if form in ("部分", "フル"):
+        idx = root / "skill-library/INDEX.md"
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        rows = "".join(
+            f"| 例 | {name} | 使用中 | 0 | skill-library/{name}/SKILL.md |\n"
+            for name in names)
+        idx.write_text(contents["skill-library/INDEX.md"] + rows)
     for f in forms[form]:
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +94,8 @@ def place(root, form):
             shutil.copy(real_tools / pathlib.Path(f).name, p)
         elif f == "memory-db/memory.db":
             make_db(p)
+        elif f == "skill-library/INDEX.md":
+            pass  # written above with the kit skill rows registered
         else:
             p.write_text(header_for(form) if f == "AGENTS.md"
                          else contents.get(f, "# x\n"))
@@ -447,11 +456,14 @@ shutil.copy(real_tools.parent.parent / "skills/reference_use/SKILL.md", skill)
 # NOT be executed by doctor (no running untrusted placed scripts).
 marker = root / "executed.marker"
 (root / "memory-db/daily.py").write_text(
-    f"import pathlib; pathlib.Path({str(marker)!r}).write_text('x')\n")
+    f"import pathlib; pathlib.Path({str(marker)!r}).write_text('x')\n"
+    "# token " + fake + "\n")
 r = run_doctor()
-checks.append(("mismatched daily is reported and not executed",
+checks.append(("mismatched daily is reported, scanned, not executed",
                r.returncode == 1
                and "differs from kit original" in r.stdout
+               and "secret-like text in record" in r.stdout
+               and fake not in r.stdout
                and not marker.exists()))
 shutil.copy(real_tools / "daily.py", root / "memory-db/daily.py")
 # systemd unit outside a unit directory: enablement is unverified
@@ -530,7 +542,8 @@ r = subprocess.run([sys.executable, str(doctor), str(root3)],
 checks.append(("429 discrimination is manual unverified, not keyword-judged",
                r.returncode == 3 and "429 discrimination unverified" in r.stdout))
 checks.append(("secret patterns have one source in mem.py",
-               "_load_secret_patterns" in doctor.read_text()
+               "_SECRET_PATTERN_TEXTS" in doctor.read_text()
+               and "_SECRET_PATTERN_TEXTS" in (real_tools / "mem.py").read_text()
                and "secret_patterns = [re.compile" not in doctor.read_text()))
 
 # Daily timer must be effectively daily and target the daily
@@ -606,6 +619,170 @@ r = subprocess.run([sys.executable, str(doctor), str(root5)],
 checks.append(("failing git check is unverified exit 3",
                r.returncode == 3
                and "personal record exclusion unverified" in r.stdout))
+
+
+# --- Latest review invariants, each in breaking form. ---
+# systemd priority: the first directory wins (effective order).
+# A weekly unit in the high-priority directory must not be masked
+# by a daily copy in a lower one, and shadowed copies / drop-ins in
+# another directory are unverified, never a silent pass.
+root6 = pathlib.Path(tempfile.mkdtemp())
+place(root6, "フル")
+make_db(root6 / "memory-db/memory.db",
+        [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root6 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root6 / "memory-db/search_test.tsv").write_text(
+    "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
+(root6 / "AGENTS.md").write_text(
+    header_for("フル").replace("既存の定期実行", "systemd"))
+high = pathlib.Path(tempfile.mkdtemp())
+low = pathlib.Path(tempfile.mkdtemp())
+def write_units(d, calendar):
+    (d / "memory-db-daily.service").write_text(
+        "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
+        + str(root6 / "memory-db/daily.py") + "\n")
+    (d / "memory-db-daily.timer").write_text(
+        f"[Unit]\n[Timer]\nOnCalendar={calendar}\n[Install]\n"
+        "WantedBy=timers.target\n")
+write_units(high, "weekly")
+write_units(low, "daily")
+env = dict(__import__("os").environ,
+           MUSE_DOCTOR_SYSTEMD_DIRS=f"{high}:{low}")
+r = subprocess.run([sys.executable, str(doctor), str(root6)],
+                   capture_output=True, text=True, env=env)
+checks.append(("systemd high-priority weekly is not masked by low daily",
+               r.returncode == 1 and "not effectively daily" in r.stdout
+               and "effective config unverified" in r.stdout))
+write_units(high, "daily")
+write_units(low, "weekly")
+r = subprocess.run([sys.executable, str(doctor), str(root6)],
+                   capture_output=True, text=True, env=env)
+checks.append(("systemd shadowed copy is unverified, not a pass",
+               r.returncode == 3 and "not effectively daily" not in r.stdout
+               and "effective config unverified" in r.stdout))
+(low / "memory-db-daily.service").unlink()
+(low / "memory-db-daily.timer").unlink()
+drop = low / "memory-db-daily.timer.d"
+drop.mkdir()
+(drop / "10-weekly.conf").write_text("[Timer]\nOnCalendar=\nOnCalendar=weekly\n")
+r = subprocess.run([sys.executable, str(doctor), str(root6)],
+                   capture_output=True, text=True, env=env)
+checks.append(("systemd drop-in in another directory is unverified",
+               r.returncode == 3 and "effective config unverified" in r.stdout))
+shutil.rmtree(drop)
+(root6 / "AGENTS.md").write_text(header_for("フル"))
+r = subprocess.run([sys.executable, str(doctor), str(root6)],
+                   capture_output=True, text=True, env=env)
+checks.append(("installed daily units with existing-scheduler record "
+               "are unverified",
+               r.returncode == 3 and "systemd daily units are installed"
+               in r.stdout))
+(root6 / "AGENTS.md").write_text(
+    header_for("フル").replace("既存の定期実行", "systemd"))
+# Duplicate record bullet far below the header, unregistered kit
+# skill, an intake-table skill missing from the index, and the
+# recorded index tracked by git under a non-MEMORY name: all in one
+# breaking fixture, each reported by its own message.
+(root6 / "resident.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root6 / "AGENTS.md").write_text(
+    header_for("フル").replace("既存の定期実行", "systemd").replace(
+        "memory-db/MEMORY_index.md", "resident.md")
+    + "\n" * 20 + "- 導入形：最小\n")
+idx = root6 / "skill-library/INDEX.md"
+idx.write_text(idx.read_text().replace("reference_use", "renamed_skill"))
+(root6 / "intake_checklist.md").write_text(
+    contents["intake_checklist.md"]
+    + "\n## 場面とスキルの対応\n| 場面 | 開くスキル |\n|---|---|\n"
+    + "| 例 | no_such_skill |\n")
+subprocess.run(["git", "-C", str(root6), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(root6), "add", "-f", "resident.md"],
+               check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root6)],
+                   capture_output=True, text=True, env=env)
+checks.append(("duplicate record bullet below header fails",
+               r.returncode == 1 and "header record duplicated" in r.stdout))
+checks.append(("kit skill placed but not registered in index fails",
+               "not registered in index reference_use" in r.stdout))
+checks.append(("intake skill not registered in index fails",
+               "intake skill not registered in index" in r.stdout))
+checks.append(("tracked recorded index fails under any name",
+               "personal record tracked by git resident.md" in r.stdout))
+
+# Unverified branches: existing memory / task management / log
+# location, double todo, memory tool in a minimal form, personal
+# records with non-ASCII names and in nested repositories.
+root7 = pathlib.Path(tempfile.mkdtemp())
+place(root7, "最小")
+r = subprocess.run([sys.executable, str(doctor), str(root7)],
+                   capture_output=True, text=True)
+checks.append(("existing entities and log location are unverified",
+               r.returncode == 3
+               and "existing memory unverified" in r.stdout
+               and "existing task management unverified" in r.stdout
+               and "log location unverified" in r.stdout))
+(root7 / "todo.md").write_text(contents["todo.md"])
+r = subprocess.run([sys.executable, str(doctor), str(root7)],
+                   capture_output=True, text=True)
+checks.append(("todo.md with existing task management fails",
+               r.returncode == 1 and "todo.md placed but existing" in r.stdout))
+(root7 / "todo.md").unlink()
+(root7 / "tools").mkdir()
+(root7 / "tools/mem.py").write_text("# x\n")
+r = subprocess.run([sys.executable, str(doctor), str(root7)],
+                   capture_output=True, text=True)
+checks.append(("memory tool anywhere in minimal form fails",
+               r.returncode == 1 and "memory tool placed but form is not full"
+               in r.stdout))
+shutil.rmtree(root7 / "tools")
+subprocess.run(["git", "-C", str(root7), "init", "-q"], check=True)
+(root7 / "audit_日本.md").write_text("# 監査\n")
+(root7 / "migration.jsonl").write_text("{}\n")
+sub = root7 / "sub"
+sub.mkdir()
+subprocess.run(["git", "-C", str(sub), "init", "-q"], check=True)
+(sub / "MEMORY.md").write_text("# 個人\n")
+subprocess.run(["git", "-C", str(sub), "add", "-f", "MEMORY.md"], check=True)
+r = subprocess.run([sys.executable, str(doctor), str(root7)],
+                   capture_output=True, text=True)
+checks.append(("personal records: non-ASCII, jsonl, nested repo fail",
+               r.returncode == 1 and "audit_日本.md" in r.stdout
+               and "migration.jsonl" in r.stdout
+               and "personal record tracked by git MEMORY.md" in r.stdout))
+# Registry-side record placed outside skill-library/.
+(root5 / "sub").mkdir(exist_ok=True)
+(root5 / "sub/usage.tsv").write_text(contents["skill-library/usage.tsv"])
+r = subprocess.run([sys.executable, str(doctor), str(root5)],
+                   capture_output=True, text=True)
+checks.append(("registry-side usage record anywhere fails",
+               r.returncode == 1 and "index-side record placed" in r.stdout))
+
+# Secret patterns are referenced from the kit mem.py literal tuple:
+# a pattern added there is used by doctor, and a tuple that cannot
+# be read as literal valid patterns makes the scan unverified
+# instead of crashing or silently passing.
+kit_tmp = pathlib.Path(tempfile.mkdtemp())
+(kit_tmp / "tools/memory-db").mkdir(parents=True)
+shutil.copy(doctor, kit_tmp / "tools/doctor.py")
+mem_text = (real_tools / "mem.py").read_text()
+(kit_tmp / "tools/memory-db/mem.py").write_text(mem_text.replace(
+    "_SECRET_PATTERN_TEXTS = (",
+    "_SECRET_PATTERN_TEXTS = (r'CUSTOMSECRET[0-9]+',", 1))
+root8 = pathlib.Path(tempfile.mkdtemp())
+place(root8, "最小")
+(root8 / "agents/cat.md").write_text("# カテゴリ\nCUSTOMSECRET123\n")
+r = subprocess.run([sys.executable, str(kit_tmp / "tools/doctor.py"),
+                    str(root8)], capture_output=True, text=True)
+checks.append(("secret pattern added in mem.py is used by doctor",
+               r.returncode == 1 and "secret-like text in record" in r.stdout
+               and "CUSTOMSECRET123" not in r.stdout))
+(root8 / "agents/cat.md").write_text("# カテゴリ\n")
+(kit_tmp / "tools/memory-db/mem.py").write_text(
+    "_SECRET_PATTERN_TEXTS = ('[',)\n")
+r = subprocess.run([sys.executable, str(kit_tmp / "tools/doctor.py"),
+                    str(root8)], capture_output=True, text=True)
+checks.append(("unreadable secret pattern tuple is unverified",
+               r.returncode == 3 and "secret scan unverified" in r.stdout))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)

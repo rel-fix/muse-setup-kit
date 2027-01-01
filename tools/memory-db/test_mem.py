@@ -481,6 +481,69 @@ except ValueError:
         "SELECT COUNT(*) FROM memories").fetchone()[0] == 2
 checks.append(("import relation cycle imports nothing", cycle_ok))
 
+# Migration content reconciliation: export/import round trip must
+# preserve every field of every row (memories, history, relations,
+# search misses), not just counts; present-but-invalid fields are
+# rejected instead of defaulted; an existing DB file is backed up
+# even when the known tables are empty.
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+_o = mem.add("事実", "照合の旧", "照合の旧本文です", source="本人")
+mem.update(_o, "照合の旧2", "照合の書き換え本文です")
+_n = mem.supersede(_o, "事実", "照合の新", "照合の新本文です")
+_w = mem.add("進行中", "照合待ち", "照合待ち本文", deadline="2000-01-01",
+             status="waiting")
+_c = mem.conn()
+_c.execute("INSERT INTO search_misses(q,created) VALUES(?,?)",
+           ("見つからない語", "2027-01-01T00:00:00"))
+_c.execute("UPDATE memories SET uses=7,last_used='2027-01-01T01:02:03'"
+           " WHERE id=?", (_n,))
+_c.commit(); _c.close()
+_src = mem.export_rows()
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+_map = dict(mem.import_rows(_src))
+_dst = mem.export_rows()
+def _remapped(rows, mapping):
+    out = []
+    for r in rows:
+        r = dict(r)
+        if r.get("_type") == "history":
+            r["memory_id"] = mapping[r["memory_id"]]
+        elif r.get("_type") == "relation":
+            r["a"], r["b"] = mapping[r["a"]], mapping[r["b"]]
+        elif "_type" not in r:
+            r["id"] = mapping[r["id"]]
+        out.append(r)
+    return sorted(out, key=lambda r: repr(sorted(r.items())))
+checks.append(("export/import preserves every row and field",
+               _remapped(_src, _map) ==
+               sorted(_dst, key=lambda r: repr(sorted(r.items())))
+               and any(r.get("_type") == "miss" for r in _dst)))
+_bad_ok = True
+for _bad in ({"section": "事実", "summary": "要約", "body": "本文",
+              "deadline": ""},
+             {"section": "事実", "summary": "要約", "body": "本文",
+              "uses": False},
+             {"section": "事実", "summary": "要約", "body": "本文",
+              "status": ""},
+             {"_type": "miss", "q": "語", "created": 0}):
+    try:
+        mem.import_rows([_bad]); _bad_ok = False
+    except ValueError:
+        pass
+checks.append(("import rejects present-but-invalid fields", _bad_ok))
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+_c = sqlite3.connect(mem.DB)
+_c.execute("CREATE TABLE unrelated(x TEXT)")
+_c.execute("INSERT INTO unrelated VALUES('keep me')")
+_c.commit(); _c.close()
+_bp = []
+mem.import_rows([{"section": "事実", "summary": "要約", "body": "本文"}],
+                _backup_path=_bp)
+checks.append(("import backs up existing DB even if known tables empty",
+               bool(_bp and _bp[0] and _bp[0].exists())
+               and sqlite3.connect(f"file:{_bp[0]}?mode=ro", uri=True)
+               .execute("SELECT x FROM unrelated").fetchone() == ("keep me",)))
+
 # Secret shapes beyond the old list are refused at the entrance.
 for shape in ("sk-proj-" + "A" * 24, "パスワード：hunter2secret",
               "https://example.com/?token=" + "A" * 16):

@@ -16,12 +16,22 @@ units are judged by their effective configuration (drop-ins merged);
 enablement and whether the daily timer is actually firing are only
 judged when the unit sits in a systemd unit directory and systemd
 answers, otherwise they are reported as unverified (未確認), not as
-passed. Safety/429 wording has one source of truth (the overall
+passed. Unit search order is effective priority order (first copy
+wins, as systemd loads it); copies in both the user and system
+scopes, shadowed copies, and drop-ins in another unit directory
+make the effective configuration ambiguous for this check, so they
+are reported unverified instead of being judged from the wrong
+copy. Entities outside the placed folder (existing memory, existing
+task management, registry-side registration, an existing scheduler,
+a log location that does not exist here) are likewise unverified,
+never a silent pass. Safety/429 wording has one source of truth (the overall
 rules); doctor does not keyword-judge the 429 discrimination (that
 repeatedly passed on word presence alone), so it is reported as
 unverified for a manual check against the overall rules. Secret
-patterns likewise have one source: they are read (parsed, not
-executed) from the kit mem.py original, not copied here.
+patterns likewise have one source: the literal
+_SECRET_PATTERN_TEXTS tuple is read (parsed, not executed) from the
+kit mem.py original, not copied here; if that tuple cannot be read
+as a literal list of valid patterns, the secret scan is unverified.
 Placed scripts are executed only when they match the kit originals: a mismatched script is reported, never run.
 Exit code: 0 = checked and clean, 1 = issues found, 2 = usage
 error, 3 = no issues but something is unverified (未確認), so an
@@ -48,8 +58,8 @@ missed = root / "skill-library" / "missed_openings.tsv"
 evaluation = root / "skill-library" / "evaluation_list.md"
 
 form_names = {"最小": "minimal", "部分": "partial", "フル": "full", "完成形": "partial", "記憶DB移行形": "full"}
-recorded_form = memory_dir = index_file = None
-if agents.exists():
+recorded_form = memory_dir = index_file = log_dir = todo_path = None
+if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
     m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
     if m:
@@ -65,14 +75,14 @@ if agents.exists():
         if not index_file.is_absolute():
             index_file = root / index_file
 wiring = None
-if agents.exists():
+if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"記憶の日次処理の配線[:：]\s*([^\s、<]+)", text)
     if m:
         wiring = m.group(1)
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
-if agents.exists():
+if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"記憶の正本[:：]\s*([^\s、<]+)", header)
     expected_source = ("データベース" if (recorded_form or form) == "full"
@@ -96,7 +106,7 @@ if agents.exists():
             unverified.append("daily wiring unverified (未確認): existing scheduler")
     elif wiring is not None:
         issues.append("daily wiring recorded but form is not full")
-if recorded_form is None and agents.exists():
+if recorded_form is None and agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
     issues.append(f"invalid introduction form: {m.group(1)}" if m else "introduction form not recorded in AGENTS.md")
@@ -104,28 +114,60 @@ if explicit_form and recorded_form and explicit_form != recorded_form:
     issues.append(f"form override: recorded {recorded_form}, checked as {explicit_form}")
     notes.append(f"form overridden: {recorded_form} -> {explicit_form}")
 notes.append(f"form: {form}")
-if agents.exists():
+if agents.is_file():
     # Each header record field appears exactly once: a second,
     # contradictory record must not be silently ignored (first match
     # would otherwise win and the branch checks would judge a
     # different environment than the one recorded later).
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    agents_all = agents.read_text(errors="replace")
     for label in ("導入形", "記憶の正本", "キットの版", "記憶ツールの置き場所",
                   "記憶目次の置き場所", "記憶の日次処理の配線",
                   "todoの置き場所", "スキル登録の正本", "ログの許す置き場所"):
-        if len(re.findall(re.escape(label) + r"[:：]", header)) > 1:
+        # A second record line anywhere in the file (not only in the
+        # first 10 lines) is a contradictory record, not prose: prose
+        # mentions do not start a bullet with the label.
+        bullet = len(re.findall(r"(?m)^\s*-\s*" + re.escape(label)
+                                + r"[:：]", agents_all))
+        if len(re.findall(re.escape(label) + r"[:：]", header)) > 1 \
+                or bullet > 1:
             issues.append(f"header record duplicated: {label}")
-    m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
-    if m and m.group(1) == "登録側":
-        # The registry entity lives outside the placed folder; doctor
-        # cannot mechanically verify it, so it stays unverified
-        # (未確認, exit 3) for a visual check, never a silent pass.
+    def header_value(label):
+        m = re.search(re.escape(label) + r"[:：]\s*([^\s、<]+)", header)
+        return m.group(1) if m else None
+    # Entities outside the placed folder cannot be mechanically
+    # verified here: registry-side registration (including its usage
+    # and candidate records), existing memory, existing task
+    # management, and a recorded log location that does not exist
+    # in this environment stay unverified (未確認, exit 3) for a
+    # visual check, never a silent pass.
+    if header_value("スキル登録の正本") == "登録側":
         unverified.append("skill registry unverified (未確認): "
-                          "registry-side placement is a visual check")
+                          "registry-side registration, usage and "
+                          "candidate records are a visual check")
+    if header_value("記憶の正本") == "既存の記憶":
+        unverified.append("existing memory unverified (未確認): "
+                          "the existing memory entity is a visual check")
+    if header_value("todoの置き場所") == "既存のタスク管理":
+        unverified.append("existing task management unverified (未確認): "
+                          "the existing task entity is a visual check")
+        if (root / "todo.md").exists():
+            issues.append("todo.md placed but existing task management "
+                          "is the source of truth")
+    log_value = header_value("ログの許す置き場所")
+    if log_value:
+        log_path = pathlib.Path(log_value)
+        if not log_path.is_absolute():
+            log_path = root / log_path
+        if not log_path.exists():
+            unverified.append("log location unverified (未確認): "
+                              f"recorded log location not found {log_value}")
+        else:
+            log_dir = log_path
 
 required = [agents, intake]
 if form in ("partial", "full"):
-    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.is_file() else ""
     m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
     if not m:
         issues.append("skill registry source not recorded in AGENTS.md")
@@ -134,16 +176,18 @@ if form in ("partial", "full"):
     elif m.group(1) == "索引":
         required += [index, usage, evaluation, missed]
     # todo is required unless AGENTS.md records an existing task manager.
-    agents_text = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.exists() else ""
+    agents_text = "\n".join(agents.read_text(errors="replace").splitlines()[:10]) if agents.is_file() else ""
     m = re.search(r"todoの置き場所[:：]\s*([^\s、<]+)", agents_text)
     if not m:
         issues.append("todo location not recorded in AGENTS.md")
     elif m.group(1).endswith("todo.md"):
         todo_path = pathlib.Path(m.group(1))
-        required.append(todo_path if todo_path.is_absolute() else root / todo_path)
+        if not todo_path.is_absolute():
+            todo_path = root / todo_path
+        required.append(todo_path)
     elif m.group(1) != "既存のタスク管理":
         issues.append(f"invalid todo location: {m.group(1)}")
-if form == "minimal" and agents.exists():
+if form == "minimal" and agents.is_file():
     # Minimal keeps existing mechanisms, but the header still records
     # which ones, so a later reader can tell what the source of truth is.
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
@@ -161,13 +205,14 @@ if form == "minimal" and agents.exists():
             required += [index, usage, evaluation, missed]
         elif label == "todoの置き場所" and m.group(1).endswith("todo.md"):
             todo_path = pathlib.Path(m.group(1))
-            required.append(todo_path if todo_path.is_absolute()
-                            else root / todo_path)
-if agents.exists():
+            if not todo_path.is_absolute():
+                todo_path = root / todo_path
+            required.append(todo_path)
+if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not re.search(r"ログの許す置き場所[:：]\s*[^\s、<]+", header):
         issues.append("log location not recorded in AGENTS.md")
-if agents.exists():
+if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not re.search(r"キットの版[:：]\s*[^\s、<]+", header):
         issues.append("kit version not recorded in AGENTS.md")
@@ -216,6 +261,7 @@ if agents.is_file():
 # placed copies in a temporary folder on a temporary database: the
 # placed environment itself is never written to.
 kit_dir = pathlib.Path(__file__).resolve().parent
+identity_ok_paths = set()
 def check_identity(placed, original, label, substitutions=()):
     # substitutions: (placeholder in the original, placed variants)
     # for the few placement-time replacements (e.g. <memory-db>).
@@ -241,6 +287,8 @@ if form == "full" and memory_dir is not None:
     for name in ("mem.py", "daily.py", "test_mem.py"):
         identity[name] = check_identity(
             memory_dir / name, kit_dir / "memory-db" / name, "tool")
+        if identity[name] is True:
+            identity_ok_paths.add((memory_dir / name).resolve())
     placed_mem = memory_dir / "mem.py"
     original_mem = kit_dir / "memory-db" / "mem.py"
     if placed_mem.is_file() and original_mem.is_file():
@@ -361,13 +409,17 @@ if form == "full" and memory_dir is not None:
 # Branch artifacts: registry-side source of truth must not also carry
 # the index-side records (double registration), and the memory skill
 # belongs only to the full form.
-if form in ("partial", "full") and agents.exists():
+if form in ("partial", "full") and agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
     if m and m.group(1) == "登録側":
-        for f in (index, usage, evaluation, missed):
-            if f.exists():
-                issues.append(f"index-side record placed but registry is source {f.name}")
+        if index.exists():
+            issues.append("index-side record placed but registry is source INDEX.md")
+        for name in ("usage.tsv", "missed_openings.tsv", "evaluation_list.md"):
+            for f in sorted(root.rglob(name)):
+                if ".git" not in f.parts:
+                    issues.append("index-side record placed but registry "
+                                  f"is source {f.relative_to(root)}")
 if form != "full" and (root / "skill-library").is_dir():
     for skill in (root / "skill-library").rglob("sqlite_memory_index"):
         issues.append("sqlite_memory_index placed but form is not full")
@@ -388,13 +440,30 @@ if form == "minimal" and placed_skill_names & (kit_skills | {"sqlite_memory_inde
     issues.append("kit skills placed but form is minimal")
 if form != "full":
     for name in ("mem.py", "daily.py", "search_test.tsv", "memory.db"):
-        if (root / "memory-db" / name).exists():
-            issues.append(f"memory tool placed but form is not full {name}")
+        for f in sorted(root.rglob(name)):
+            if ".git" not in f.parts:
+                issues.append("memory tool placed but form is not full "
+                              f"{f.relative_to(root)}")
+    # The overall rules of a non-full form must not still instruct
+    # the database memory route (the section is replaced by the
+    # existing memory method); minimal also drops skill-library
+    # references entirely.
+    if agents.is_file():
+        agents_body = agents.read_text(errors="replace")
+        if "sqlite_memory_index" in agents_body or "mem.py search" in agents_body:
+            issues.append("database memory instructions remain but form "
+                          "is not full")
+        if form == "minimal" and "skill-library/" in agents_body:
+            issues.append("skill-library reference remains but form is minimal")
+    if form == "minimal" and intake.is_file() \
+            and "skill-library/" in intake.read_text(errors="replace"):
+        issues.append("skill-library reference remains in intake "
+                      "checklist but form is minimal")
 # When the index is the registry source of truth, the placed skill
 # library must actually hold the kit skills for the form (the optional
 # codebase-explanation may be absent; registry-side placement is
 # outside the folder and stays a visual check).
-if form in ("partial", "full") and agents.exists():
+if form in ("partial", "full") and agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"スキル登録の正本[:：]\s*([^\s、<]+)", header)
     if m and m.group(1) == "索引":
@@ -403,9 +472,31 @@ if form in ("partial", "full") and agents.exists():
             issues.append(f"kit skill not placed {name}")
         if form == "partial" and "sqlite_memory_index" in placed_skill_names:
             issues.append("sqlite_memory_index placed but form is not full")
+        if index.is_file():
+            index_text = index.read_text(errors="replace")
+            # Placed but not registered in the index means the skill
+            # is never opened through the source of truth.
+            for name in sorted(expected):
+                if name not in index_text:
+                    issues.append(f"kit skill not registered in index {name}")
+            if intake.is_file():
+                in_table = False
+                for line in intake.read_text(errors="replace").splitlines():
+                    if line.startswith("## "):
+                        in_table = "場面とスキルの対応" in line
+                        continue
+                    if not in_table or not line.startswith("|"):
+                        continue
+                    cells = [c.strip().strip("`") for c in
+                             line.strip().strip("|").split("|")]
+                    if len(cells) >= 2 and re.fullmatch(
+                            r"[A-Za-z0-9_-]+", cells[1]) \
+                            and cells[1] not in index_text:
+                        issues.append("intake skill not registered in "
+                                      f"index {cells[1]}")
 
 def check_placeholders(path):
-    if not path.exists():
+    if not path.is_file():
         return
     for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
         for m in re.findall(r"<[^<>\s][^<>]*>", line):
@@ -413,7 +504,7 @@ def check_placeholders(path):
                 issues.append(f"placeholder {path.name}:{n} {m}")
 
 def check_paths(path, pattern):
-    if not path.exists():
+    if not path.is_file():
         return
     for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
         for p in re.findall(pattern, line):
@@ -426,9 +517,9 @@ for f in (agents, intake, index):
     check_placeholders(f)
 check_paths(index, r"`([^`]+/SKILL\.md)`")
 check_paths(index, r"\|\s*([A-Za-z0-9_./-]+/SKILL\.md)\s*\|")
-if agents.exists():
+if agents.is_file():
     for n, line in enumerate(agents.read_text(errors="replace").splitlines(), 1):
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
         if len(cells) >= 3 and cells[1].endswith(".md") and "<" not in cells[1]:
             if not (root / cells[1]).exists():
                 issues.append(f"missing category {agents.name}:{n} {cells[1]}")
@@ -441,6 +532,8 @@ if agents.exists():
 skill_root = root / "skill-library"
 if skill_root.is_dir():
     for f in sorted(skill_root.rglob("SKILL.md")):
+        if not f.is_file():
+            continue
         body = f.read_text(errors="replace")
         head = body.split("---", 2)[1] if body.startswith("---") else ""
         name_m = re.search(r"^name:\s*(\S+)\s*$", head, re.M)
@@ -458,9 +551,10 @@ if skill_root.is_dir():
                     variants.append(str(memory_dir.relative_to(root)))
                 except ValueError:
                     pass
-            check_identity(f, kit_dir.parent / "skills" / f.parent.name
-                           / "SKILL.md", "kit skill",
-                           substitutions=(("<memory-db>", variants),))
+            if check_identity(f, kit_dir.parent / "skills" / f.parent.name
+                              / "SKILL.md", "kit skill",
+                              substitutions=(("<memory-db>", variants),)) is True:
+                identity_ok_paths.add(f.resolve())
         for target in re.findall(r"\]\(([^)]+)\)", body):
             if target.startswith(("http://", "https://", "#")):
                 continue
@@ -468,7 +562,7 @@ if skill_root.is_dir():
                 issues.append(f"broken skill link {f.relative_to(root)} {target}")
 
 def check_tsv(path, header, columns, date_first=True):
-    if not path.exists():
+    if not path.is_file():
         return []
     lines = [l for l in path.read_text(errors="replace").splitlines() if l.strip()]
     if not lines or lines[0] != header:
@@ -484,7 +578,7 @@ def check_tsv(path, header, columns, date_first=True):
             rows.append(cols)
     return rows
 
-if usage.exists():
+if usage.is_file():
     _lines = [l for l in usage.read_text(errors="replace").splitlines() if l.strip()]
     if not _lines or _lines[0] not in ("date\tname\tscene", "date\tname\tscene\taggregated"):
         issues.append("usage.tsv header missing or wrong")
@@ -495,12 +589,12 @@ if usage.exists():
         if len(cols) not in (3, 4) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cols[0]):
             issues.append(f"usage.tsv format usage.tsv:{n}")
 check_tsv(missed, "date\tscene\tmissed\tkind\treview_by", 5)
-if index in required and index.exists():
+if index in required and index.is_file():
     rows = [l for l in index.read_text(errors="replace").splitlines()
             if l.startswith("|") and "---" not in l and "スキル名" not in l]
     if not rows:
         issues.append("skill index has no rows")
-if evaluation.exists():
+if evaluation.is_file():
     for n, line in enumerate(evaluation.read_text(errors="replace").splitlines(), 1):
         if line.startswith("|") and "---" not in line and "名前" not in line:
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -542,30 +636,82 @@ def unit_values(sections, section, key):
 
 unit_dirs = [root] + ([memory_dir] if memory_dir is not None and memory_dir.is_dir() else [])
 # Also look where systemd actually loads units from: a unit copy left
-# in the placed folder is not daily wiring. MUSE_DOCTOR_SYSTEMD_DIRS
-# (colon-separated) overrides the search dirs, for tests/fixtures.
+# in the placed folder is not daily wiring. Search order is
+# effective priority order: systemd loads the first copy it finds,
+# so the first directory wins (the previous last-wins selection
+# judged a shadowed copy and could pass a weekly/masked effective
+# unit). User and system scopes are separate managers: copies in
+# both scopes, shadowed copies, and drop-ins in another unit
+# directory make the effective configuration ambiguous for this
+# check, so they are unverified (未確認), never judged from the
+# wrong copy and never a silent pass. MUSE_DOCTOR_SYSTEMD_DIRS
+# (colon-separated, priority order, scope unknown) overrides the
+# search dirs, for tests/fixtures.
 _env_dirs = os.environ.get("MUSE_DOCTOR_SYSTEMD_DIRS")
-systemd_dirs = ([pathlib.Path(d) for d in _env_dirs.split(":") if d]
-                if _env_dirs else
-                [pathlib.Path.home() / ".config/systemd/user",
-                 pathlib.Path("/etc/systemd/system"),
-                 pathlib.Path("/usr/lib/systemd/system"),
-                 pathlib.Path("/lib/systemd/system")])
-installed_daily = {}
-for d in systemd_dirs:
-    if d.is_dir():
-        for name in ("memory-db-daily.service", "memory-db-daily.timer"):
-            if (d / name).is_file():
-                installed_daily[name] = d / name
+if _env_dirs:
+    systemd_scopes = [("unknown",
+                       [pathlib.Path(d) for d in _env_dirs.split(":") if d])]
+else:
+    systemd_scopes = [
+        ("user", [pathlib.Path.home() / ".config/systemd/user",
+                  pathlib.Path("/etc/systemd/user"),
+                  pathlib.Path("/run/systemd/user"),
+                  pathlib.Path("/usr/lib/systemd/user"),
+                  pathlib.Path("/lib/systemd/user")]),
+        ("system", [pathlib.Path("/etc/systemd/system"),
+                    pathlib.Path("/run/systemd/system"),
+                    pathlib.Path("/usr/lib/systemd/system"),
+                    pathlib.Path("/lib/systemd/system")]),
+    ]
+systemd_dirs = [d for _scope, dirs in systemd_scopes for d in dirs]
+installed_daily, installed_scope, masked_daily = {}, {}, set()
+# Installed daily units only concern the full form; in other forms
+# they are unrelated units on the machine, not this placement.
+for name in (("memory-db-daily.service", "memory-db-daily.timer")
+             if form == "full" else ()) :
+    copies = [(scope, d, d / name)
+              for scope, dirs in systemd_scopes for d in dirs
+              if (d / name).exists() or (d / name).is_symlink()]
+    if not copies:
+        continue
+    if len({scope for scope, _d, _p in copies}) > 1:
+        unverified.append("systemd effective config unverified (未確認): "
+                          f"{name} exists in both user and system scopes")
+        continue
+    scope, cand_dir, candidate = copies[0]  # first copy wins
+    if candidate.is_symlink() and os.readlink(candidate) == "/dev/null":
+        masked_daily.add(name)
+        issues.append(f"systemd daily unit is masked {name}")
+        continue
+    if not candidate.is_file():
+        issues.append(f"systemd daily unit is not a file {name}")
+        continue
+    installed_daily[name] = candidate
+    installed_scope[name] = scope
+    other_dropins = [d for _s, dirs in systemd_scopes for d in dirs
+                     if d != cand_dir and (d / (name + ".d")).is_dir()
+                     and any((d / (name + ".d")).glob("*.conf"))]
+    if len(copies) > 1 or other_dropins:
+        unverified.append("systemd effective config unverified (未確認): "
+                          f"{name} has shadowed copies or drop-ins in "
+                          "another unit directory")
 if form == "full" and wiring == "systemd":
     for name in ("memory-db-daily.service", "memory-db-daily.timer"):
-        if name not in installed_daily:
+        if name not in installed_daily and name not in masked_daily:
             issues.append("daily systemd unit not installed in a systemd"
                           f" unit directory {name}")
+if form == "full" and wiring == "既存の定期実行" and installed_daily:
+    # Daily units are installed while the record says an existing
+    # scheduler runs the daily work: if those units are enabled the
+    # daily work runs twice. Enablement of the leftover units is a
+    # manual check, so this is unverified, not a silent pass.
+    unverified.append("daily wiring unverified (未確認): systemd daily "
+                      "units are installed but wiring is recorded as "
+                      "an existing scheduler")
 units, seen_units = [], set()
 for d in unit_dirs:
     for unit in sorted(d.rglob("*.service")) + sorted(d.rglob("*.timer")):
-        if unit.resolve() not in seen_units:
+        if unit.is_file() and unit.resolve() not in seen_units:
             seen_units.add(unit.resolve()); units.append(unit)
 if wiring == "systemd":
     for unit in installed_daily.values():
@@ -736,14 +882,21 @@ for unit in units:
 # A unit file placed elsewhere (a template copy) or an environment
 # where systemd does not respond is reported as unverified (未確認),
 # never as passed.
-unit_dirs_known = systemd_dirs
 for unit in units:
-    if unit.parent.resolve() not in [d.resolve() for d in unit_dirs_known
-                                     if d.exists()]:
+    scope = installed_scope.get(unit.name) \
+        if installed_daily.get(unit.name) == unit else None
+    if scope is None:
+        for cand_scope, dirs in systemd_scopes:
+            if unit.parent.resolve() in [d.resolve() for d in dirs
+                                         if d.exists()]:
+                scope = cand_scope
+                break
+    if scope not in ("user", "system"):
+        # Placed copy, or a fixture directory whose manager scope is
+        # unknown: enablement cannot be judged here.
         unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
         continue
-    user_scope = ".config" in unit.parts
-    base = ["systemctl"] + (["--user"] if user_scope else [])
+    base = ["systemctl"] + (["--user"] if scope == "user" else [])
     try:
         enabled = subprocess.run(base + ["is-enabled", unit.name],
                                  capture_output=True, text=True, timeout=10)
@@ -793,12 +946,17 @@ for unit in units:
                              f" {unit.name}")
 
 # Personal records must not be tracked, or left unignored, in any git
-# repository covering the placed folder, the memory tool folder, or
-# the recorded index (templates/ in the kit itself is excluded: those
-# are the blank forms, not records). Secret-shaped text in placed
-# records is reported by location only, never quoted.
+# repository covering or nested inside the placed folder, the memory
+# tool folder, the recorded index/todo, or the recorded log location
+# (templates/ in the kit itself is excluded: those are the blank
+# forms, not records). The recorded index file is a personal record
+# whatever its name, and so is any file under the recorded log
+# location. File lists are read NUL-separated: the quoted form git
+# prints for non-ASCII names would not match the patterns below.
+# Secret-shaped text in placed records is reported by location
+# only, never quoted.
 personal = re.compile(
-    r"(^|/)(MEMORY[^/]*\.md|todo\.md|usage\.tsv|missed_openings\.tsv|"
+    r"(^|/)((?-i:MEMORY)[^/]*\.md|todo\.md|usage\.tsv|missed_openings\.tsv|"
     r"evaluation_list\.md|memory\.db|search_test\.tsv|log_copies\.tsv|"
     r"aggregation_start\.txt|memory_backup_[^/]*)$"
     r"|(^|/)audit_[^/]*\.md$"
@@ -808,30 +966,43 @@ personal = re.compile(
     r"|(^|/)(wallet\.dat|cookies?[^/]*|session[^/]*|"
     r"\.aws/[^/]*|\.ssh/[^/]*)$"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
+    r"sqlite-journal|sqlite3-wal|sqlite3-shm|sqlite3-journal|"
     r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)$"
-    r"|(^|/)[^/]*export[^/]*\.jsonl$", re.I)
+    r"|(^|/)[^/]*\.jsonl$", re.I)
 git_roots = []
-for start_dir in [root, memory_dir, index_file.parent if index_file else None]:
+def _add_git_root(d):
+    if d is not None and d not in git_roots:
+        git_roots.append(d)
+for start_dir in [root, memory_dir,
+                  index_file.parent if index_file else None,
+                  todo_path.parent if todo_path else None,
+                  log_dir]:
     if start_dir is None:
         continue
     d = start_dir if start_dir.is_dir() else start_dir.parent
     for parent in [d, *d.parents]:
         if (parent / ".git").exists():
-            if parent not in git_roots:
-                git_roots.append(parent)
+            _add_git_root(parent)
             break
+    # A repository nested inside the placed folder tracks its own
+    # files; the outer repository's list does not show them.
+    if d.is_dir():
+        for git_marker in d.rglob(".git"):
+            if ".git" not in git_marker.parent.parts:
+                _add_git_root(git_marker.parent)
 for git_root in git_roots:
     try:
-        _tracked = subprocess.run(["git", "-C", str(git_root), "ls-files"],
+        _tracked = subprocess.run(["git", "-C", str(git_root),
+                                   "ls-files", "-z"],
                                   capture_output=True, text=True, timeout=10)
         _untracked = subprocess.run(
-            ["git", "-C", str(git_root), "ls-files", "--others",
+            ["git", "-C", str(git_root), "ls-files", "-z", "--others",
              "--exclude-standard"],
             capture_output=True, text=True, timeout=10)
         if _tracked.returncode != 0 or _untracked.returncode != 0:
             raise OSError("git ls-files failed")
-        tracked = _tracked.stdout.splitlines()
-        untracked = _untracked.stdout.splitlines()
+        tracked = [n for n in _tracked.stdout.split("\0") if n]
+        untracked = [n for n in _untracked.stdout.split("\0") if n]
     except (OSError, subprocess.TimeoutExpired):
         # A git repository covers the placed folder but git cannot be
         # read: personal-record exclusion is unverified (未確認,
@@ -839,32 +1010,63 @@ for git_root in git_roots:
         unverified.append("personal record exclusion unverified (未確認): "
                           f"git check failed {git_root}")
         tracked, untracked = [], []
+    def is_personal(name):
+        if name.startswith("templates/"):
+            return False
+        if personal.search(name):
+            return True
+        for target in (index_file, todo_path):
+            if target is not None:
+                try:
+                    if name == target.resolve().relative_to(
+                            git_root.resolve()).as_posix():
+                        return True
+                except ValueError:
+                    pass
+        if log_dir is not None and log_dir.is_dir():
+            try:
+                rel = log_dir.resolve().relative_to(
+                    git_root.resolve()).as_posix()
+                if name.startswith(rel + "/") \
+                        and not name.endswith("/.gitkeep"):
+                    return True
+            except ValueError:
+                pass
+        return False
     for name in tracked:
-        if not name.startswith("templates/") and personal.search(name):
+        if is_personal(name):
             issues.append(f"personal record tracked by git {name}")
     for name in untracked:
-        if not name.startswith("templates/") and personal.search(name):
+        if is_personal(name):
             issues.append(f"personal record not ignored by git {name}")
 
 def _load_secret_patterns():
-    # One source of truth: parse (never execute) the pattern list
-    # from the kit mem.py original beside this script. A copied list
-    # here drifted from the entrance guard in mem.py; deriving it
-    # makes drift impossible. If the original is unavailable the
-    # secret scan is unverified, not silently empty.
+    # One source of truth: parse (never execute) the literal
+    # _SECRET_PATTERN_TEXTS tuple from the kit mem.py original beside
+    # this script. A copied list here drifted from the entrance
+    # guard in mem.py; deriving it makes drift impossible. The last
+    # top-level assignment wins, as it would when executed. Anything
+    # that is not a literal tuple/list of valid pattern strings
+    # makes the secret scan unverified, not silently empty and not
+    # a crash.
     original = kit_dir / "memory-db" / "mem.py"
     try:
         tree = ast.parse(original.read_text(errors="replace"))
-        for node in ast.walk(tree):
+        texts = None
+        for node in tree.body:
             if isinstance(node, ast.Assign) and any(
-                    getattr(t, "id", "") == "_SECRET_PATTERNS"
+                    getattr(t, "id", "") == "_SECRET_PATTERN_TEXTS"
                     for t in node.targets):
-                return [re.compile(x) for x in
-                        ast.literal_eval(node.value.generators[0].iter)]
-    except (OSError, SyntaxError, ValueError):
+                texts = ast.literal_eval(node.value)
+        if not isinstance(texts, (tuple, list)) or not texts \
+                or not all(isinstance(x, str) for x in texts):
+            raise ValueError("pattern tuple is not a literal string list")
+        return [re.compile(x) for x in texts]
+    except (OSError, SyntaxError, ValueError, TypeError, AttributeError,
+            IndexError, re.error):
         pass
     unverified.append("secret scan unverified (未確認): "
-                      "kit mem.py original unavailable")
+                      "kit mem.py pattern tuple unavailable")
     return []
 
 secret_patterns = _load_secret_patterns()
@@ -872,30 +1074,53 @@ secret_patterns = _load_secret_patterns()
 def looks_secret(text):
     return any(p.search(text or "") for p in secret_patterns)
 
-scan_roots = [root] + ([memory_dir] if memory_dir is not None
-                       and memory_dir.is_dir() else [])
+scan_roots = [root] + [d for d in (memory_dir, log_dir)
+                       if d is not None and d.is_dir()]
+scan_files = [f for f in (index_file, todo_path)
+              if f is not None and f.is_file()]
+for unit in installed_daily.values():
+    scan_files.append(unit)
+    drop_dir = unit.with_name(unit.name + ".d")
+    if drop_dir.is_dir():
+        scan_files += sorted(drop_dir.glob("*.conf"))
 scanned = set()
+def scan_file(f):
+    if not f.is_file() or ".git" in f.parts or f.resolve() in scanned:
+        return
+    if f.resolve() in identity_ok_paths:
+        return  # identity-checked originals carry the pattern list
+    if f.suffix.lower() not in (".md", ".tsv", ".txt", ".json",
+                                 ".jsonl", ".py", ".sh", ".csv", ".rst",
+                                 ".org", ".adoc", ".ini", ".cfg",
+                                 ".properties", ".xml", ".html", ".htm",
+                                 ".yaml", ".yml", ".toml", ".log",
+                                 ".service", ".timer", ".conf",
+                                 ".pem", ".key", "") \
+            and not f.name.startswith(".env"):
+        return
+    scanned.add(f.resolve())
+    if f.stat().st_size > 2_000_000:
+        unverified.append("secret scan unverified (未確認): "
+                          f"record too large to scan {f.name}")
+        return
+    try:
+        shown = f.relative_to(root)
+    except ValueError:
+        shown = f
+    try:
+        lines = f.read_text(errors="replace").splitlines()
+    except OSError:
+        unverified.append("secret scan unverified (未確認): "
+                          f"record unreadable {shown}")
+        return
+    for n, line in enumerate(lines, 1):
+        if looks_secret(line):
+            issues.append(f"secret-like text in record {shown}:{n}")
 for scan_root in scan_roots:
     for f in sorted(scan_root.rglob("*")):
-        if not f.is_file() or ".git" in f.parts or f.resolve() in scanned:
-            continue
-        if memory_dir is not None and f.parent.resolve() == memory_dir.resolve() \
-                and f.name in ("mem.py", "daily.py", "test_mem.py"):
-            continue  # identity-checked tools carry the pattern list itself
-        if f.suffix.lower() not in (".md", ".tsv", ".txt", ".json",
-                                     ".jsonl", ".py", ".sh",
-                                     ".yaml", ".yml", ".toml", ".log",
-                                     ".service", ".timer", ".conf") \
-                and not f.name.startswith(".env"):
-            continue
-        scanned.add(f.resolve())
-        try:
-            shown = f.relative_to(root)
-        except ValueError:
-            shown = f
-        for n, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
-            if looks_secret(line):
-                issues.append(f"secret-like text in record {shown}:{n}")
+        scan_file(f)
+for f in scan_files:
+    scan_file(f)
 if (root / "skill-library").is_dir():
     for f in (root / "skill-library").rglob("SKILL.md"):
         check_placeholders(f)
@@ -1059,13 +1284,15 @@ for test_tsv in test_tsvs:
                 pathlib.Path(tmp.name).unlink(missing_ok=True)
         # Secret-shaped text and unknown statuses inside the database
         # are reported by id only, never quoted.
-        for mid, summary, body, source in c.execute(
-                "SELECT id,summary,body,source FROM memories"):
-            if looks_secret(summary) or looks_secret(body) or looks_secret(source):
+        for mid, section, summary, body, source in c.execute(
+                "SELECT id,section,summary,body,source FROM memories"):
+            if looks_secret(section) or looks_secret(summary) \
+                    or looks_secret(body) or looks_secret(source):
                 issues.append(f"secret-like text in memory {mid}")
-        for mid, summary, body in c.execute(
-                "SELECT memory_id,summary,body FROM history"):
-            if looks_secret(summary) or looks_secret(body):
+        for mid, section, summary, body in c.execute(
+                "SELECT memory_id,section,summary,body FROM history"):
+            if looks_secret(section) or looks_secret(summary) \
+                    or looks_secret(body):
                 issues.append(f"secret-like text in history of memory {mid}")
         for (q,) in c.execute("SELECT q FROM search_misses"):
             if looks_secret(q):

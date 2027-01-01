@@ -41,6 +41,6 @@
 4. 委任の完了条件（delegate_with_fixed_completion_conditions）：報告の分け方（実施／未実施／未確認）はここが正本
 5. 定期・無人ジョブの配線（budget_shared_quota_for_periodic_jobs）：上限・滞留・再開・保持期限はここが正本
 6. 使う経路での検証（verify_through_the_consumer_path）：完了判定の証拠と全経路確認はここが正本
-7. 記憶・取り込み・参照資料・ルール記録（sqlite_memory_index／skill-intake-review／reference_use／check_content_before_recording_permanent_rules）：それぞれの場面では各スキルが正本で、上記の安全・範囲・一次資料を上書きしない
+7. 記憶・取り込み・参照資料・ルール記録（sqlite_memory_index（記憶DB移行形だけ）／skill-intake-review／reference_use／check_content_before_recording_permanent_rules）：それぞれの場面では各スキルが正本で、上記の安全・範囲・一次資料を上書きしない
 
 同じ内容を複数のスキルへ複写しない。正本でない側は、正本のスキル名を挙げて参照するだけにする。

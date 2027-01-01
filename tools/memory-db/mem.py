@@ -23,7 +23,7 @@ Usage:
   python3 mem.py reorg               # expire active past deadline; report waiting
   python3 mem.py waiting             # waiting past deadline (never auto-completed)
   python3 mem.py migrate             # create/migrate the DB explicitly
-  python3 mem.py export [path]       # memories+history+relations as JSON lines
+  python3 mem.py export [path]       # memories+history+relations+search_misses as JSON lines
   python3 mem.py import <path>       # import JSON lines (backs up a non-empty DB first),
                                      # print old->new id mapping
 
@@ -68,7 +68,10 @@ HISTORY_COLUMNS = {
 # the memory store (body, summary, source, or a recorded search miss),
 # where history and backups would keep copies. A memory *about* secret
 # handling that only contains a non-secret example can pass allow_secret.
-_SECRET_PATTERNS = [re.compile(x) for x in (
+# The literal tuple is the one source of truth: doctor.py parses
+# (never executes) this tuple from the kit original instead of
+# keeping a copied list that can drift from the entrance guard.
+_SECRET_PATTERN_TEXTS = (
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bghp_[A-Za-z0-9]{20,}\b",
@@ -94,7 +97,8 @@ _SECRET_PATTERNS = [re.compile(x) for x in (
     r"client[_-]?secret|auth[_-]?token)\s*[:=]\s*[^\s]{8,}",
     r"(?:パスワード|秘密鍵|アクセスキー)\s*[:：]\s*[^\s]{4,}",
     r"[?&](?:token|api[_-]?key|access_token|password)=[^&\s]{8,}",
-)]
+)
+_SECRET_PATTERNS = [re.compile(x) for x in _SECRET_PATTERN_TEXTS]
 def _looks_secret(text):
     return any(p.search(text or "") for p in _SECRET_PATTERNS)
 def _check_secret(allow_secret, *texts):
@@ -902,10 +906,13 @@ _EXPORT_FIELDS = ("id", "section", "summary", "body", "created", "updated",
                   "deadline", "status", "source", "uses", "last_used",
                   "valid_from", "valid_to", "recorded_at")
 def export_rows():
-    """All migration rows: memories, then history, then relations.
+    """All migration rows: memories, history, relations, search_misses.
 
-    Memory rows keep the plain field shape; history/relation rows carry
-    a "_type" marker so import can tell them apart and remap ids.
+    Memory rows keep the plain field shape; the other rows carry a
+    "_type" marker so import can tell them apart and remap ids.
+    Search misses are part of the stored content (their counts drive
+    index wording), so migration carries them too instead of
+    silently dropping them.
     """
     c = _read_conn()
     try:
@@ -920,6 +927,10 @@ def export_rows():
         rows += [{"_type": "relation", "a": a, "b": b, "kind": kind}
                  for a, b, kind in c.execute(
                      "SELECT a,b,kind FROM relations ORDER BY a,b")]
+        rows += [{"_type": "miss", "q": q, "created": created}
+                 for q, created in c.execute(
+                     "SELECT q,created FROM search_misses"
+                     " ORDER BY created,q")]
         return rows
     finally:
         c.close()
@@ -928,25 +939,25 @@ def _pre_import_backup():
     """Back up an existing DB before import; return path/None.
 
     Any existing non-empty database file is backed up first, even if
-    memories is empty but history/relations/search_misses hold rows.
-    An unreadable existing database stops the import instead of
-    being treated as empty and written over. The backup is created
-    exclusively and verified readable with the same memory count
-    before the import proceeds.
+    every known table is empty: import migrates the schema in place,
+    and an unrelated table or an old schema must still be revertible
+    from the backup. An unreadable existing database stops the
+    import instead of being treated as empty and written over. The
+    backup is created exclusively and verified before the import
+    proceeds: integrity, schema version, and the row count of every
+    user table must match the source, not just memories.
     """
     if not DB.exists() or DB.stat().st_size == 0:
         return None
     c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
-        tables = {r[0] for r in c.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        counts = {}
-        for table in ("memories", "history", "relations", "search_misses"):
-            if table in tables:
-                counts[table] = c.execute(
-                    f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        if not any(counts.values()):
-            return None
+        tables = [r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        counts = {t: c.execute(
+            'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
+        ).fetchone()[0] for t in tables}
+        version = c.execute("PRAGMA user_version").fetchone()[0]
         stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
         for n in range(100):
             dest_path = DB.parent / (
@@ -967,11 +978,17 @@ def _pre_import_backup():
                 dest.close()
             check = sqlite3.connect(f"file:{dest_path}?mode=ro", uri=True)
             try:
+                check_tables = [r[0] for r in check.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                    " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+                check_counts = {t: check.execute(
+                    'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
+                ).fetchone()[0] for t in check_tables}
                 if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok" \
                         or check.execute(
-                            "SELECT COUNT(*) FROM memories").fetchone()[0] \
-                        != counts.get("memories", 0):
-                    raise ValueError("pre-import backup is not readable")
+                            "PRAGMA user_version").fetchone()[0] != version \
+                        or check_counts != counts:
+                    raise ValueError("pre-import backup does not match source")
             finally:
                 check.close()
         except BaseException:
@@ -990,12 +1007,23 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
     bad row imports nothing. An id is kept when free; otherwise a new
     id is assigned. History and relation rows ("_type" marker) are
     remapped through the old->new id mapping in the same transaction,
-    so waiting, history, and relations all survive migration. A
-    non-empty existing database is backed up first (see
+    so waiting, history, relations, and search misses all survive
+    migration. A field that is present but invalid (an empty-string
+    date, uses=false, status="") is rejected instead of being
+    silently replaced by a default, which would change the content
+    being reconciled; only a missing/None field takes the legacy
+    default. An existing database file is backed up first (see
     _pre_import_backup); the backup path is printed by the CLI.
     Returns [(old_id, new_id), ...] for reconciliation.
     """
-    prepared, history_rows, relation_rows = [], [], []
+    prepared, history_rows, relation_rows, miss_rows = [], [], [], []
+    def import_dt(n, row, f):
+        v = row.get(f)
+        if v is None:
+            return None
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError(f"import row {n} bad {f}: {v!r}")
+        return _norm_dt(v)
     for n, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValueError(f"import row {n} is not an object")
@@ -1013,7 +1041,7 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
             _require_text(f"import row {n} body", row.get("body"))
             _check_secret(allow_secret, row.get("section"),
                           row.get("summary"), row.get("body"))
-            dates = {f: _norm_dt(row.get(f)) for f in
+            dates = {f: import_dt(n, row, f) for f in
                      ("changed", "valid_from", "valid_to", "recorded_at")}
             # A version closed in the same second it was recorded has
             # valid_to == valid_from; that is a real history shape.
@@ -1031,6 +1059,14 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
                 raise ValueError(f"import row {n} relation to itself")
             relation_rows.append(row)
             continue
+        if kind == "miss":
+            unknown = set(row) - {"_type", "q", "created"}
+            if unknown:
+                raise ValueError(f"import row {n} unknown fields: {sorted(unknown)}")
+            _require_text(f"import row {n} q", row.get("q"))
+            _check_secret(allow_secret, row.get("q"))
+            miss_rows.append((row["q"], import_dt(n, row, "created")))
+            continue
         if kind is not None:
             raise ValueError(f"import row {n} unknown _type: {kind}")
         unknown = set(row) - set(_EXPORT_FIELDS)
@@ -1040,12 +1076,14 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
             _require_text(f"import row {n} {f}", row.get(f))
         if row.get("source") is not None and not isinstance(row.get("source"), str):
             raise ValueError(f"import row {n} source is not text")
-        status = row.get("status") or "active"
+        status = row.get("status")
+        if status is None:
+            status = "active"
         if status not in ("active", "waiting", "done"):
             raise ValueError(f"import row {n} bad status: {status}")
         _check_secret(allow_secret, row.get("section"), row.get("summary"),
                       row.get("body"), row.get("source"))
-        dates = {f: _norm_dt(row.get(f)) for f in
+        dates = {f: import_dt(n, row, f) for f in
                  ("created", "updated", "deadline", "last_used",
                   "valid_from", "valid_to", "recorded_at")}
         # Same-second close (valid_to == valid_from) is a real shape
@@ -1053,7 +1091,9 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
         if dates["valid_from"] and dates["valid_to"] and \
                 dates["valid_to"] < dates["valid_from"]:
             raise ValueError(f"import row {n} valid interval reversed")
-        uses = row.get("uses") or 0
+        uses = row.get("uses")
+        if uses is None:
+            uses = 0
         if not isinstance(uses, int) or isinstance(uses, bool) or uses < 0:
             raise ValueError(f"import row {n} bad uses: {uses!r}")
         old_id = row.get("id")
@@ -1131,6 +1171,9 @@ def import_rows(rows, allow_secret=False, _backup_path=None):
         for a, b in new_rel:
             c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,?)",
                       (a, b, "supersedes"))
+        for q, created in miss_rows:
+            c.execute("INSERT INTO search_misses(q,created) VALUES(?,?)",
+                      (q, created))
         c.commit(); return mapping
     except BaseException:
         c.rollback(); raise
