@@ -37,7 +37,7 @@
 スキルを取り込む前の機械検査は、このキットには同梱していません。上流のツールのため、各自で導入してください。
 
 <table>
-<thead><tr><th width="24%">対象</th><th width="38%">形</th><th width="38%">置き場所</th></tr></thead>
+<thead><tr><th width="18%">対象</th><th width="52%">形</th><th width="30%">置き場所</th></tr></thead>
 <tbody>
 <tr><td>スキル取り込みの機械検査</td><td>仕様適合と既知パターンの最初の検査（MIT）</td><td><a href="https://github.com/Anas912847/skillcheck">Anas912847/skillcheck</a></td></tr>
 <tr><td>スキルのセキュリティ監査</td><td>難読化や外部送信などの証拠付き判定とスコア（ライセンス未確認）</td><td><a href="https://github.com/thiennhant95/agent-skills/tree/main/skill-firewall">thiennhant95/skill-firewall</a></td></tr>
