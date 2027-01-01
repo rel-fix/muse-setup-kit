@@ -177,8 +177,8 @@ for test_tsv in test_tsvs:
         c.execute("SELECT count(*) FROM memories").fetchone()  # probe even with no test rows
         if not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mem_fts'").fetchone():
             issues.append("mem_fts table missing")
-        elif c.execute("SELECT count(*) FROM mem_fts").fetchone()[0] != c.execute("SELECT count(*) FROM memories").fetchone()[0]:
-            issues.append("mem_fts row count differs from memories")
+        elif {r[0] for r in c.execute("SELECT rowid FROM mem_fts")} != {r[0] for r in c.execute("SELECT id FROM memories")}:
+            issues.append("mem_fts ids differ from memories")
         for cols in rows:
             if not cols[1].strip().isdigit():
                 issues.append(f"search_test format {test_tsv.name} {cols[0]}")

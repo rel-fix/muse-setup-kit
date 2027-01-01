@@ -51,8 +51,8 @@ for i, sec, summary in mem_tool.index():
 tmp = index_path.with_name(f".{index_path.name}.{os.getpid()}.tmp")
 tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 if index_path.exists():
-    index_path.replace(index_path.with_name(f"{index_path.name}.{datetime.datetime.now():%Y%m%d%H%M%S}.bak"))
-    for old in sorted(index_path.parent.glob(index_path.name + ".*.bak"))[:-7]:
+    index_path.replace(index_path.with_name(f"{index_path.name}.{datetime.datetime.now():%Y%m%d%H%M%S%f}-{os.getpid()}.bak"))
+    for old in sorted(p for p in index_path.parent.glob(index_path.name + ".*.bak") if p.name[len(index_path.name)+1:len(index_path.name)+15].isdigit())[:-7]:
         old.unlink()
 tmp.replace(index_path)  # atomic: a stop mid-write keeps the old index
 for old in sorted(db.parent.glob("memory_backup_*.db"))[:-7]:
