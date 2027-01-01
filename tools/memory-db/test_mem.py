@@ -424,6 +424,36 @@ except ValueError:
 checks.append(("import with a bad row imports nothing",
                import_atomic_ok
                and mem.conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
+# History and relations survive export/import (ids remapped), waiting
+# is kept, and importing into a non-empty DB leaves a readable backup.
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+old_id = mem.add("事実", "旧い事実", "旧い本文です")
+mem.update(old_id, "旧い事実2", "書き換えた本文です")
+new_id = mem.supersede(old_id, "事実", "新しい事実", "新しい本文です")
+wait_id = mem.add("進行中", "移行待ち2", "待ち本文", deadline="2000-01-01",
+                  status="waiting")
+rows = mem.export_rows()
+checks.append(("export carries history and relations",
+               any(r.get("_type") == "history" for r in rows)
+               and any(r.get("_type") == "relation" for r in rows)))
+mem.DB = pathlib.Path(tempfile.mkdtemp()) / "memory.db"
+keep_id = mem.add("事実", "既存の事実", "既存の本文です")
+_bp = []
+mapping = dict(mem.import_rows(rows, _backup_path=_bp))
+_c = mem.conn()
+hist_n = _c.execute("SELECT COUNT(*) FROM history WHERE memory_id=?",
+                    (mapping[old_id],)).fetchone()[0]
+rel = _c.execute("SELECT a,b,kind FROM relations").fetchall()
+_c.close()
+checks.append(("import preserves history, relations, waiting",
+               hist_n >= 1
+               and rel == [(mapping[new_id], mapping[old_id], "supersedes")]
+               and mem.show(mapping[wait_id])[7] == "waiting"
+               and mem.show(keep_id) is not None))
+checks.append(("import into non-empty DB leaves readable backup",
+               bool(_bp and _bp[0] and _bp[0].exists())
+               and sqlite3.connect(f"file:{_bp[0]}?mode=ro", uri=True)
+               .execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 1))
 # Secret shapes beyond the old list are refused at the entrance.
 for shape in ("sk-proj-" + "A" * 24, "パスワード：hunter2secret",
               "https://example.com/?token=" + "A" * 16):

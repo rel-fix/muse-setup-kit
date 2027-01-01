@@ -94,11 +94,12 @@ def header_for(form):
     source = "データベース" if form == "フル" else "既存の記憶"
     tool = ("記憶ツールの置き場所：memory-db、"
             "記憶目次の置き場所：memory-db/MEMORY_index.md、"
+            "記憶の日次処理の配線：既存の定期実行、"
             if form == "フル" else "")
     return (f"- 導入形：{form}、記憶の正本：{source}、キットの版：test、{tool}"
             "todoの置き場所：todo.md、スキル登録の正本：索引、"
             "ログの許す置き場所：logs\n"
-            "## 安全側の最低限\n承認・秘密・外部コンテンツ・制限兆候。429は全体ルール。\n"
+            "## 安全側の最低限\n承認・秘密・外部コンテンツ・制限兆候。429は枠切れと制限兆候を見分ける。\n"
             "## 場面とカテゴリの対応\n"
             "| 場面 | 開くカテゴリファイル | 最低限 |\n|---|---|---|\n"
             "| 例 | agents/cat.md | 例 |\n")
@@ -112,7 +113,7 @@ for form, files in forms.items():
         (root / "agents/cat.md").write_text("# カテゴリ\n")
     ok = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
-    checks.append((f"{form} complete passes", ok.returncode == 0))
+    checks.append((f"{form} complete passes", ok.returncode in (0, 3)))
     (root / files[-1]).unlink()
     ng = subprocess.run([sys.executable, str(doctor), str(root)],
                         capture_output=True, text=True)
@@ -137,7 +138,7 @@ reg_header = header_for("部分").replace("スキル登録の正本：索引",
 (root / "intake_checklist.md").write_text(contents["intake_checklist.md"])
 (root / "todo.md").write_text(contents["todo.md"])
 reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
-checks.append(("registry-side passes without skill files", reg.returncode == 0))
+checks.append(("registry-side passes without skill files", reg.returncode in (0, 3)))
 (root / "AGENTS.md").write_text(reg_header.replace("、スキル登録の正本：登録側", ""))
 reg = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("missing registry record fails", reg.returncode == 1))
@@ -151,7 +152,7 @@ root = pathlib.Path(tempfile.mkdtemp())
 (root / "intake_checklist.md").write_text(contents["intake_checklist.md"])
 (root / "todo.md").write_text(contents["todo.md"])
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
-checks.append(("completed form passes", r.returncode == 0))
+checks.append(("completed form passes", r.returncode in (0, 3)))
 (root / "AGENTS.md").write_text(reg_header.replace("導入形：部分", "導入形：不明形"))
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
 checks.append(("invalid form fails", r.returncode == 1 and "invalid introduction form" in r.stdout))
@@ -165,7 +166,7 @@ make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
 (root / "memory-db/MEMORY_index.md").write_text("# MEMORY.md\n## s\n- [1] 記憶の要約\n")
 (root / "memory-db/search_test.tsv").write_text("query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 r = subprocess.run([sys.executable, str(doctor), str(root)], capture_output=True, text=True)
-checks.append(("valid search test row passes", r.returncode == 0))
+checks.append(("valid search test row passes", r.returncode in (0, 3)))
 c = sqlite3.connect(dbp)
 c.execute("INSERT INTO memories(id,section,summary,body,status,uses)"
           " VALUES(2,'s','未索引の要約','未索引の本文です','active',0)")
@@ -360,7 +361,7 @@ make_db(dbp, [(1, "s", "記憶の要約", "記憶の本文です", "active")])
 def run_doctor():
     return subprocess.run([sys.executable, str(doctor), str(root)],
                           capture_output=True, text=True)
-checks.append(("full fixture still passes", run_doctor().returncode == 0))
+checks.append(("full fixture still passes", run_doctor().returncode in (0, 3)))
 # No-op stub: right call names and strings, no real work.
 (root / "memory-db/mem.py").write_text(
     "def conn():\n    execute(\"CREATE TABLE mem_fts content='memories'\")\n"
@@ -418,7 +419,7 @@ shutil.rmtree(drop)
 # (記憶本文要約 shares bigrams with the memory but is not an FTS/LIKE hit
 # in order; if it does hit via trigram parts, use a paraphrase instead.)
 r = run_doctor()
-if r.returncode == 0:
+if r.returncode in (0, 3):
     (root / "memory-db/search_test.tsv").write_text(
         "query\texpected_id\tnote\n思い出のまとめ\t1\tx\n")
     r = run_doctor()
@@ -426,8 +427,9 @@ checks.append(("search test without real hit fails", r.returncode == 1))
 (root / "memory-db/search_test.tsv").write_text(
     "query\texpected_id\tnote\n思い出のまとめ\t1\tsimilar: 言い回し\n")
 r = run_doctor()
-checks.append(("similar search row is noted unchecked",
-               r.returncode == 0 and "not checked by doctor" in r.stdout))
+checks.append(("similar search row is unverified, exit 3 not pass",
+               r.returncode == 3 and "not checked by doctor" in r.stdout
+               and "unverified:" in r.stdout))
 (root / "memory-db/search_test.tsv").write_text(
     "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
 # Skill without safety minimum, secret in a category file, personal
@@ -439,13 +441,16 @@ checks.append(("skill name/description mismatch fails",
                r.returncode == 1 and "does not match folder" in r.stdout
                and "description missing" in r.stdout))
 shutil.copy(real_tools.parent.parent / "skills/reference_use/SKILL.md", skill)
-# A tool that matches no original and does not run: execution check
-# in a temporary folder must catch it, not static shape.
-(root / "memory-db/daily.py").write_text("import sys; sys.exit(1)\n")
+# A tool that differs from the original must be reported and must
+# NOT be executed by doctor (no running untrusted placed scripts).
+marker = root / "executed.marker"
+(root / "memory-db/daily.py").write_text(
+    f"import pathlib; pathlib.Path({str(marker)!r}).write_text('x')\n")
 r = run_doctor()
-checks.append(("broken daily execution fails",
+checks.append(("mismatched daily is reported and not executed",
                r.returncode == 1
-               and "tool execution check failed: daily runs" in r.stdout))
+               and "differs from kit original" in r.stdout
+               and not marker.exists()))
 shutil.copy(real_tools / "daily.py", root / "memory-db/daily.py")
 # systemd unit outside a unit directory: enablement is unverified
 # (未確認), reported as a note, not passed and not an issue.
@@ -473,6 +478,64 @@ r = run_doctor()
 checks.append(("missing kit skill fails",
                r.returncode == 1 and "kit skill not placed reference_use" in r.stdout))
 
+
+# Daily wiring record: systemd wiring without units installed in a
+# systemd unit directory fails; with units there it does not (their
+# enablement may still be unverified). Missing 429 discrimination in
+# the overall rules fails. Secret pattern lists must not drift apart.
+root3 = pathlib.Path(tempfile.mkdtemp())
+place(root3, "フル")
+make_db(root3 / "memory-db/memory.db",
+        [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root3 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY.md\n## s\n- [1] 記憶の要約\n")
+(root3 / "memory-db/search_test.tsv").write_text(
+    "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
+(root3 / "AGENTS.md").write_text(
+    header_for("フル").replace("既存の定期実行", "systemd"))
+empty_units = pathlib.Path(tempfile.mkdtemp())
+env = dict(__import__("os").environ,
+           MUSE_DOCTOR_SYSTEMD_DIRS=str(empty_units))
+r = subprocess.run([sys.executable, str(doctor), str(root3)],
+                   capture_output=True, text=True, env=env)
+checks.append(("systemd wiring without installed units fails",
+               r.returncode == 1 and "not installed in a systemd" in r.stdout))
+for name, body in (
+        ("memory-db-daily.service",
+         "[Unit]\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 "
+         + str(root3 / "memory-db/daily.py") + "\n"),
+        ("memory-db-daily.timer",
+         "[Unit]\n[Timer]\nOnCalendar=daily\n[Install]\n"
+         "WantedBy=timers.target\n")):
+    (empty_units / name).write_text(body)
+r = subprocess.run([sys.executable, str(doctor), str(root3)],
+                   capture_output=True, text=True, env=env)
+checks.append(("systemd wiring with installed units has no wiring issue",
+               "not installed in a systemd" not in r.stdout
+               and r.returncode in (0, 3)))
+subprocess.run(["git", "-C", str(root3), "init", "-q"], check=True)
+(root3 / "memory_export.jsonl").write_text("{}\n")
+r = subprocess.run([sys.executable, str(doctor), str(root3)],
+                   capture_output=True, text=True, env=env)
+checks.append(("unignored memory export fails",
+               r.returncode == 1 and "not ignored by git" in r.stdout))
+(root3 / "memory_export.jsonl").unlink()
+(root3 / "AGENTS.md").write_text(
+    header_for("フル").replace("429は枠切れと制限兆候を見分ける。", ""))
+r = subprocess.run([sys.executable, str(doctor), str(root3)],
+                   capture_output=True, text=True, env=env)
+checks.append(("overall rules without 429 discrimination fails",
+               r.returncode == 1 and "429 discrimination" in r.stdout))
+import ast as _ast
+def _secret_tuple(path, name):
+    tree = _ast.parse(pathlib.Path(path).read_text())
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Assign) and any(
+                getattr(t, "id", "") == name for t in node.targets):
+            return _ast.literal_eval(node.value.generators[0].iter)
+checks.append(("secret pattern lists in doctor and mem.py match",
+               _secret_tuple(doctor, "secret_patterns")
+               == _secret_tuple(real_tools / "mem.py", "_SECRET_PATTERNS")))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)

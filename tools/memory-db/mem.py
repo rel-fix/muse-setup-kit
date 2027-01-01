@@ -23,8 +23,9 @@ Usage:
   python3 mem.py reorg               # expire active past deadline; report waiting
   python3 mem.py waiting             # waiting past deadline (never auto-completed)
   python3 mem.py migrate             # create/migrate the DB explicitly
-  python3 mem.py export [path]       # memories as JSON lines (migration/reconciliation)
-  python3 mem.py import <path>       # import JSON lines, print old->new id mapping
+  python3 mem.py export [path]       # memories+history+relations as JSON lines
+  python3 mem.py import <path>       # import JSON lines (backs up a non-empty DB first),
+                                     # print old->new id mapping
 
 Temporal facts: valid_from / valid_to say when a fact is (was) true in the
 world (valid_to is the exclusive end; NULL means still true), recorded_at
@@ -269,8 +270,9 @@ def _require_id(value):
     return value
 
 def _check_interval(valid_from, valid_to):
-    if valid_from and valid_to and valid_to <= valid_from:
-        raise ValueError("valid_to must be after valid_from")
+    # Equal is a same-second close, a real shape; reversed is bad.
+    if valid_from and valid_to and valid_to < valid_from:
+        raise ValueError("valid_to must not be before valid_from")
 
 def _fts_put(c, rowid, summary, body, old=None):
     if old is not None:
@@ -900,24 +902,98 @@ _EXPORT_FIELDS = ("id", "section", "summary", "body", "created", "updated",
                   "deadline", "status", "source", "uses", "last_used",
                   "valid_from", "valid_to", "recorded_at")
 def export_rows():
+    """All migration rows: memories, then history, then relations.
+
+    Memory rows keep the plain field shape; history/relation rows carry
+    a "_type" marker so import can tell them apart and remap ids.
+    """
     c = _read_conn()
     try:
-        return [dict(zip(_EXPORT_FIELDS, r)) for r in c.execute(
+        rows = [dict(zip(_EXPORT_FIELDS, r)) for r in c.execute(
             f"SELECT {','.join(_EXPORT_FIELDS)} FROM memories ORDER BY id")]
+        hfields = ("memory_id", "section", "summary", "body", "changed",
+                   "valid_from", "valid_to", "recorded_at")
+        rows += [dict(_type="history", **dict(zip(hfields, r)))
+                 for r in c.execute(
+                     f"SELECT {','.join(hfields)} FROM history"
+                     " ORDER BY memory_id, recorded_at, changed")]
+        rows += [{"_type": "relation", "a": a, "b": b, "kind": kind}
+                 for a, b, kind in c.execute(
+                     "SELECT a,b,kind FROM relations ORDER BY a,b")]
+        return rows
     finally:
         c.close()
 
-def import_rows(rows, allow_secret=False):
+def _pre_import_backup():
+    """Back up a non-empty existing DB before import; return path/None."""
+    if not DB.exists():
+        return None
+    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    try:
+        try:
+            count = c.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        except sqlite3.Error:
+            count = 0
+        if not count:
+            return None
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S%f")
+        dest_path = DB.parent / f"memory_backup_preimport_{stamp}_{os.getpid()}.db"
+        dest = sqlite3.connect(dest_path)
+        try:
+            c.backup(dest)
+        finally:
+            dest.close()
+        return dest_path
+    finally:
+        c.close()
+
+def import_rows(rows, allow_secret=False, _backup_path=None):
     """Import exported/existing memories preserving every field.
+
     All rows are validated first and inserted in one transaction, so a
     bad row imports nothing. An id is kept when free; otherwise a new
-    id is assigned. Returns [(old_id, new_id), ...] for reconciliation.
-    History/relations are not imported: keep the source database backup
-    for those, and re-link relations with relate() using the mapping."""
-    prepared = []
+    id is assigned. History and relation rows ("_type" marker) are
+    remapped through the old->new id mapping in the same transaction,
+    so waiting, history, and relations all survive migration. A
+    non-empty existing database is backed up first (see
+    _pre_import_backup); the backup path is printed by the CLI.
+    Returns [(old_id, new_id), ...] for reconciliation.
+    """
+    prepared, history_rows, relation_rows = [], [], []
     for n, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValueError(f"import row {n} is not an object")
+        kind = row.get("_type")
+        if kind == "history":
+            unknown = set(row) - {"_type", "memory_id", "section", "summary",
+                                  "body", "changed", "valid_from",
+                                  "valid_to", "recorded_at"}
+            if unknown:
+                raise ValueError(f"import row {n} unknown fields: {sorted(unknown)}")
+            _require_id(row.get("memory_id"))
+            _require_text(f"import row {n} body", row.get("body"))
+            _check_secret(allow_secret, row.get("section"),
+                          row.get("summary"), row.get("body"))
+            dates = {f: _norm_dt(row.get(f)) for f in
+                     ("changed", "valid_from", "valid_to", "recorded_at")}
+            # A version closed in the same second it was recorded has
+            # valid_to == valid_from; that is a real history shape.
+            if dates["valid_from"] and dates["valid_to"] and \
+                    dates["valid_to"] < dates["valid_from"]:
+                raise ValueError(f"import row {n} history interval reversed")
+            history_rows.append((row, dates))
+            continue
+        if kind == "relation":
+            unknown = set(row) - {"_type", "a", "b", "kind"}
+            if unknown or row.get("kind") != "supersedes":
+                raise ValueError(f"import row {n} bad relation")
+            _require_id(row.get("a")); _require_id(row.get("b"))
+            if row["a"] == row["b"]:
+                raise ValueError(f"import row {n} relation to itself")
+            relation_rows.append(row)
+            continue
+        if kind is not None:
+            raise ValueError(f"import row {n} unknown _type: {kind}")
         unknown = set(row) - set(_EXPORT_FIELDS)
         if unknown:
             raise ValueError(f"import row {n} has unknown fields: {sorted(unknown)}")
@@ -931,7 +1007,11 @@ def import_rows(rows, allow_secret=False):
         dates = {f: _norm_dt(row.get(f)) for f in
                  ("created", "updated", "deadline", "last_used",
                   "valid_from", "valid_to", "recorded_at")}
-        _check_interval(dates["valid_from"], dates["valid_to"])
+        # Same-second close (valid_to == valid_from) is a real shape
+        # from supersede/close; only a reversed interval is bad data.
+        if dates["valid_from"] and dates["valid_to"] and \
+                dates["valid_to"] < dates["valid_from"]:
+            raise ValueError(f"import row {n} valid interval reversed")
         uses = row.get("uses") or 0
         if not isinstance(uses, int) or isinstance(uses, bool) or uses < 0:
             raise ValueError(f"import row {n} bad uses: {uses!r}")
@@ -942,10 +1022,25 @@ def import_rows(rows, allow_secret=False):
     if len({p[0] for p in prepared if p[0] is not None}) != \
             sum(1 for p in prepared if p[0] is not None):
         raise ValueError("import rows have duplicate ids")
+    known_old = {p[0] for p in prepared if p[0] is not None}
+    for row, _dates in history_rows:
+        if row["memory_id"] not in known_old:
+            raise ValueError("import history references unknown memory id")
+    seen_rel = set()
+    for row in relation_rows:
+        if row["a"] not in known_old or row["b"] not in known_old:
+            raise ValueError("import relation references unknown memory id")
+        key = (row["a"], row["b"], row["kind"])
+        if key in seen_rel:
+            raise ValueError("import relation duplicated")
+        seen_rel.add(key)
+    backup = _pre_import_backup()
+    if _backup_path is not None:
+        _backup_path.append(backup)
     c = conn(write=True)
     try:
         taken = {r[0] for r in c.execute("SELECT id FROM memories")}
-        mapping = []
+        mapping, by_old = [], {}
         for old_id, row, status, dates, uses in prepared:
             keep = old_id if old_id is not None and old_id not in taken else None
             new_id = _insert(
@@ -958,6 +1053,19 @@ def import_rows(rows, allow_secret=False):
                 last_used=dates["last_used"], keep_id=keep)
             taken.add(new_id)
             mapping.append((old_id, new_id))
+            if old_id is not None:
+                by_old[old_id] = new_id
+        for row, dates in history_rows:
+            c.execute(
+                "INSERT INTO history(memory_id,section,summary,body,changed,"
+                "valid_from,valid_to,recorded_at) VALUES(?,?,?,?,?,?,?,?)",
+                (by_old[row["memory_id"]], row.get("section"),
+                 row.get("summary"), row["body"], dates["changed"],
+                 dates["valid_from"], dates["valid_to"],
+                 dates["recorded_at"]))
+        for row in relation_rows:
+            c.execute("INSERT INTO relations(a,b,kind) VALUES(?,?,?)",
+                      (by_old[row["a"]], by_old[row["b"]], row["kind"]))
         c.commit(); return mapping
     except BaseException:
         c.rollback(); raise
@@ -1068,8 +1176,11 @@ if __name__ == "__main__":
             rows = [json.loads(line) for line in
                     pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
                     if line.strip()]
-            for old_id, new_id in import_rows(
-                    rows, allow_secret="--allow-secret" in sys.argv[3:]):
+            _bp = []
+            _mapping = import_rows(rows, allow_secret="--allow-secret" in sys.argv[3:], _backup_path=_bp)
+            if _bp and _bp[0]:
+                print(f"backup\t{_bp[0]}", file=sys.stderr)
+            for old_id, new_id in _mapping:
                 print(f"{old_id}\t{new_id}")
         else:
             print(__doc__, file=sys.stderr); sys.exit(2)

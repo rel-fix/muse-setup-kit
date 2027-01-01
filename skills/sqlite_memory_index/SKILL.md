@@ -10,7 +10,7 @@ description: "記憶の本体をSQLiteへ置き、MEMORY.mdには検索IDと1行
 
 - 本体：SQLite 1ファイル（`<memory-db>/memory.db`。id、section、summary、body、created、updated、deadline、status、source、uses、last_used、valid_from、valid_to、recorded_at。全文検索はFTS5 trigram）
 - 目次：全体ルール冒頭に記録した常駐目次（IDと1行の説明だけ）。daily.py が MEMORY_INDEX で直接作り直す生成物で、手で足したり直したりしない
-- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / asof / index / count / misses / reorg）。定期処理は `<memory-db>/daily.py`
+- ツール：`<memory-db>/mem.py`（search / similar / get / show / add / update / supersede / close / relate / relations / status / asof / index / count / misses / reorg / export / import）。定期処理は `<memory-db>/daily.py`。export／importはhistoryとrelationsも移し、importは移行先に既存分があれば先に控えを作る
 
 `<memory-db>` はツールを置いたフォルダに置き換える。個人の値や環境固有のパスは指示本体へ入れず、実行時の参照にする。
 

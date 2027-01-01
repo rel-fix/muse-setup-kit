@@ -17,8 +17,13 @@ enablement and whether the daily timer is actually firing are only
 judged when the unit sits in a systemd unit directory and systemd
 answers, otherwise they are reported as unverified (未確認), not as
 passed. Safety/429 wording has one source of truth (the overall
-rules); doctor does not re-judge every skill for copied keywords.
-Exit code is 1 when any issue is found, 2 for usage errors.
+rules); doctor does not re-judge every skill for copied keywords,
+but does check the overall rules actually carry the 429
+discrimination. Placed scripts are executed only when they match
+the kit originals: a mismatched script is reported, never run.
+Exit code: 0 = checked and clean, 1 = issues found, 2 = usage
+error, 3 = no issues but something is unverified (未確認), so an
+unverified item never reads as a pass to a caller.
 """
 import argparse, datetime, os, pathlib, re, shlex, shutil, sqlite3, subprocess, sys, tempfile
 
@@ -28,7 +33,7 @@ parser.add_argument("--form", choices=["minimal", "partial", "full",
                                        "最小", "部分", "フル", "完成形", "記憶DB移行形"])
 ns = parser.parse_args()
 root = pathlib.Path(ns.root)
-issues, notes = [], []
+issues, notes, unverified = [], [], []
 if not root.is_dir():
     print(f"issues: 1\n- root not found: {root}")
     sys.exit(1)
@@ -57,6 +62,12 @@ if agents.exists():
         index_file = pathlib.Path(m.group(1))
         if not index_file.is_absolute():
             index_file = root / index_file
+wiring = None
+if agents.exists():
+    text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    m = re.search(r"記憶の日次処理の配線[:：]\s*([^\s、<]+)", text)
+    if m:
+        wiring = m.group(1)
 explicit_form = form_names.get(ns.form, ns.form)
 form = explicit_form or recorded_form or "partial"
 if agents.exists():
@@ -74,6 +85,15 @@ if agents.exists():
         issues.append("memory index recorded but form is not full")
     if form == "full" and index_file is None:
         issues.append("memory index location not recorded in AGENTS.md")
+    if form == "full":
+        if wiring is None:
+            issues.append("daily wiring not recorded in AGENTS.md")
+        elif wiring not in ("systemd", "既存の定期実行"):
+            issues.append(f"invalid daily wiring: {wiring}")
+        elif wiring == "既存の定期実行":
+            unverified.append("daily wiring unverified (未確認): existing scheduler")
+    elif wiring is not None:
+        issues.append("daily wiring recorded but form is not full")
 if recorded_form is None and agents.exists():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     m = re.search(r"導入形[:：]\s*([^\s、<]+)", header)
@@ -150,8 +170,15 @@ for f in required:
         except ValueError:
             name = f
         issues.append(f"missing required file {name}")
-if agents.is_file() and "安全側の最低限" not in agents.read_text(errors="replace"):
-    issues.append("overall rules lack the safety minimum section")
+if agents.is_file():
+    _agents_text = agents.read_text(errors="replace")
+    if "安全側の最低限" not in _agents_text:
+        issues.append("overall rules lack the safety minimum section")
+    # 429 discrimination lives in the overall rules only; if that one
+    # source lacks it, every skill reference points at nothing.
+    if not ("429" in _agents_text and "枠切れ" in _agents_text
+            and "制限兆候" in _agents_text):
+        issues.append("overall rules lack the 429 discrimination")
 
 # Tool identity and execution, instead of static shape judgement.
 # Placed tools must match the kit originals beside this script; a
@@ -165,10 +192,10 @@ def check_identity(placed, original, label, substitutions=()):
     # substitutions: (placeholder in the original, placed variants)
     # for the few placement-time replacements (e.g. <memory-db>).
     if not placed.is_file():
-        return
+        return False
     if not original.is_file():
-        notes.append(f"identity unverified (未確認): {label}")
-        return
+        unverified.append(f"identity unverified (未確認): {label}")
+        return None
     placed_text = placed.read_text(errors="replace")
     original_text = original.read_text(errors="replace")
     for placeholder, variants in substitutions:
@@ -178,10 +205,14 @@ def check_identity(placed, original, label, substitutions=()):
                 placed_text = placed_text.replace(variant, "\x00")
     if placed_text != original_text:
         issues.append(f"{label} differs from kit original {placed.name}")
+        return False
+    return True
 
 if form == "full" and memory_dir is not None:
+    identity = {}
     for name in ("mem.py", "daily.py", "test_mem.py"):
-        check_identity(memory_dir / name, kit_dir / "memory-db" / name, "tool")
+        identity[name] = check_identity(
+            memory_dir / name, kit_dir / "memory-db" / name, "tool")
     placed_mem = memory_dir / "mem.py"
     original_mem = kit_dir / "memory-db" / "mem.py"
     if placed_mem.is_file() and original_mem.is_file():
@@ -191,7 +222,13 @@ if form == "full" and memory_dir is not None:
             return int(m.group(1)) if m else None
         if schema_version(placed_mem) != schema_version(original_mem):
             issues.append("mem.py schema version differs from kit original")
-    if (memory_dir / "mem.py").is_file() and (memory_dir / "daily.py").is_file():
+    if identity.get("mem.py") is not True or identity.get("daily.py") is not True:
+        # Never execute a placed script that differs from the kit
+        # original (or whose original is unavailable to compare).
+        if (memory_dir / "mem.py").is_file() and (memory_dir / "daily.py").is_file():
+            unverified.append("tool execution unverified (未確認): "
+                              "placed tools do not match kit originals")
+    elif (memory_dir / "mem.py").is_file() and (memory_dir / "daily.py").is_file():
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             for name in ("mem.py", "daily.py"):
@@ -267,6 +304,29 @@ if form == "full" and memory_dir is not None:
                     c.close()
                     step("import preserves waiting",
                          dict(rows).get("waiting") == 1)
+                # History and relations must survive export/import too:
+                # update creates history, supersede creates a relation.
+                run(["mem.py", "update", active_id, "doctor確認の要約2",
+                     "doctor確認の本文2です"])
+                r = run(["mem.py", "supersede", active_id, "doctor確認",
+                         "置き換えの要約", "置き換えの本文です"])
+                step("supersede for relation export", r.returncode == 0)
+                run(["mem.py", "export", str(tmp / "export2.jsonl")])
+                env3 = dict(env, MEMORY_DB=str(tmp / "imported2.db"))
+                r = run(["mem.py", "import", str(tmp / "export2.jsonl")],
+                        env=env3)
+                step("import with history and relations", r.returncode == 0)
+                if (tmp / "imported2.db").exists():
+                    c = sqlite3.connect(
+                        f"file:{tmp / 'imported2.db'}?mode=ro", uri=True)
+                    hist = c.execute("SELECT count(*) FROM history").fetchone()[0]
+                    rels = c.execute("SELECT count(*) FROM relations").fetchone()[0]
+                    wait = c.execute(
+                        "SELECT count(*) FROM memories"
+                        " WHERE status='waiting'").fetchone()[0]
+                    c.close()
+                    step("import preserves history and relations",
+                         hist >= 1 and rels >= 1 and wait == 1)
             except (OSError, subprocess.TimeoutExpired, sqlite3.Error):
                 issues.append("tool execution check failed: run error")
 
@@ -453,9 +513,34 @@ def unit_values(sections, section, key):
     return [v for k, v in sections.get(section, []) if k == key]
 
 unit_dirs = [root] + ([memory_dir] if memory_dir is not None and memory_dir.is_dir() else [])
+# Also look where systemd actually loads units from: a unit copy left
+# in the placed folder is not daily wiring. MUSE_DOCTOR_SYSTEMD_DIRS
+# (colon-separated) overrides the search dirs, for tests/fixtures.
+_env_dirs = os.environ.get("MUSE_DOCTOR_SYSTEMD_DIRS")
+systemd_dirs = ([pathlib.Path(d) for d in _env_dirs.split(":") if d]
+                if _env_dirs else
+                [pathlib.Path.home() / ".config/systemd/user",
+                 pathlib.Path("/etc/systemd/system"),
+                 pathlib.Path("/usr/lib/systemd/system"),
+                 pathlib.Path("/lib/systemd/system")])
+installed_daily = {}
+for d in systemd_dirs:
+    if d.is_dir():
+        for name in ("memory-db-daily.service", "memory-db-daily.timer"):
+            if (d / name).is_file():
+                installed_daily[name] = d / name
+if form == "full" and wiring == "systemd":
+    for name in ("memory-db-daily.service", "memory-db-daily.timer"):
+        if name not in installed_daily:
+            issues.append("daily systemd unit not installed in a systemd"
+                          f" unit directory {name}")
 units, seen_units = [], set()
 for d in unit_dirs:
     for unit in sorted(d.rglob("*.service")) + sorted(d.rglob("*.timer")):
+        if unit.resolve() not in seen_units:
+            seen_units.add(unit.resolve()); units.append(unit)
+if wiring == "systemd":
+    for unit in installed_daily.values():
         if unit.resolve() not in seen_units:
             seen_units.add(unit.resolve()); units.append(unit)
 def effective_sections(unit):
@@ -588,14 +673,11 @@ for unit in units:
 # A unit file placed elsewhere (a template copy) or an environment
 # where systemd does not respond is reported as unverified (未確認),
 # never as passed.
-unit_dirs_known = [pathlib.Path.home() / ".config/systemd/user",
-                   pathlib.Path("/etc/systemd/system"),
-                   pathlib.Path("/usr/lib/systemd/system"),
-                   pathlib.Path("/lib/systemd/system")]
+unit_dirs_known = systemd_dirs
 for unit in units:
     if unit.parent.resolve() not in [d.resolve() for d in unit_dirs_known
                                      if d.exists()]:
-        notes.append(f"systemd enablement unverified (未確認): {unit.name}")
+        unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
         continue
     user_scope = ".config" in unit.parts
     base = ["systemctl"] + (["--user"] if user_scope else [])
@@ -603,14 +685,14 @@ for unit in units:
         enabled = subprocess.run(base + ["is-enabled", unit.name],
                                  capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        notes.append(f"systemd enablement unverified (未確認): {unit.name}")
+        unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
         continue
     state = enabled.stdout.strip()
     if state in ("disabled", "masked", "masked-runtime"):
         issues.append(f"systemd unit not enabled {unit.name} {state}")
     elif state not in ("enabled", "enabled-runtime", "static",
                        "indirect", "generated", "transient", "alias"):
-        notes.append(f"systemd enablement unverified (未確認): {unit.name}")
+        unverified.append(f"systemd enablement unverified (未確認): {unit.name}")
         continue
     if unit.suffix == ".timer":
         try:
@@ -619,7 +701,7 @@ for unit in units:
                         "-p", "LastTriggerUSec"],
                 capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            notes.append(f"systemd timer liveness unverified (未確認): {unit.name}")
+            unverified.append(f"systemd timer liveness unverified (未確認): {unit.name}")
             continue
         props = dict(line.split("=", 1) for line in shown.stdout.splitlines()
                      if "=" in line)
@@ -628,7 +710,7 @@ for unit in units:
                           f" {props['ActiveState']}")
         last = props.get("LastTriggerUSec", "").strip()
         if not last or last in ("0", "n/a"):
-            notes.append(f"systemd timer last trigger unverified (未確認):"
+            unverified.append(f"systemd timer last trigger unverified (未確認):"
                          f" {unit.name}")
         else:
             try:
@@ -638,7 +720,7 @@ for unit in units:
                     issues.append(f"daily timer has not triggered recently"
                                   f" {unit.name} {last}")
             except ValueError:
-                notes.append(f"systemd timer last trigger unverified (未確認):"
+                unverified.append(f"systemd timer last trigger unverified (未確認):"
                              f" {unit.name}")
 
 # Personal records must not be tracked, or left unignored, in any git
@@ -657,7 +739,8 @@ personal = re.compile(
     r"|(^|/)(wallet\.dat|cookies?\.txt|session[^/]*\.json|"
     r"\.aws/credentials|\.ssh/[^/]*)$"
     r"|\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|sqlite-wal|sqlite-shm|"
-    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc)$", re.I)
+    r"pem|key|p12|pfx|kdbx|keystore|jks|ovpn|bak|lock|log|age|gpg|asc|tmp)$"
+    r"|(^|/)[^/]*export[^/]*\.jsonl$", re.I)
 git_roots = []
 for start_dir in [root, memory_dir, index_file.parent if index_file else None]:
     if start_dir is None:
@@ -821,8 +904,8 @@ for test_tsv in test_tsvs:
                                    row[10], row[11])):
                     if _bad_dt(v):
                         issues.append(f"memory date invalid {mid} {col}")
-                if row[9] and row[10] and str(row[10]) <= str(row[9]):
-                    issues.append(f"memory valid interval empty {mid}")
+                if row[9] and row[10] and str(row[10]) < str(row[9]):
+                    issues.append(f"memory valid interval reversed {mid}")
                 if not isinstance(row[7], int) or row[7] < 0:
                     issues.append(f"memory uses invalid {mid}")
         if "relations" in tables and "memories" in tables:
@@ -843,8 +926,8 @@ for test_tsv in test_tsvs:
                     issues.append(f"history for missing memory {mid}")
                 if any(_bad_dt(v) for v in (changed, vf, vt, rec)):
                     issues.append(f"history date invalid {mid}")
-                if vf and vt and str(vt) <= str(vf):
-                    issues.append(f"history valid interval empty {mid}")
+                if vf and vt and str(vt) < str(vf):
+                    issues.append(f"history valid interval reversed {mid}")
         if "search_misses" in tables:
             for q, created in c.execute("SELECT q,created FROM search_misses"):
                 if not isinstance(q, str) or not q.strip() or _bad_dt(created):
@@ -932,7 +1015,7 @@ for test_tsv in test_tsvs:
                 continue
             q = cols[0]
             if cols[2].strip().startswith("similar:"):
-                notes.append(f"search_test similar row not checked by doctor: {q}")
+                unverified.append(f"search_test similar row not checked by doctor (未確認): {q}")
                 continue
             now = datetime.datetime.now().isoformat(timespec="seconds")
             current = ("m.status IN ('active','waiting')"
@@ -1004,4 +1087,7 @@ for n in notes:
 print(f"issues: {len(issues)}")
 for i in issues:
     print("-", i)
-sys.exit(1 if issues else 0)
+print(f"unverified: {len(unverified)}")
+for u in unverified:
+    print("?", u)
+sys.exit(1 if issues else 3 if unverified else 0)
