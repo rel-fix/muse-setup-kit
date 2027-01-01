@@ -66,6 +66,18 @@ try:
     backup_tmp = db.with_name(f".memory_backup_{stamp}.tmp")
     raw = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     raw.execute("PRAGMA busy_timeout=5000")
+    # One read snapshot for the counts/schema the backup is verified
+    # against (every user table, not just memories).
+    raw.execute("BEGIN")
+    _tables = [r[0] for r in raw.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+        " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    _counts = {t: raw.execute(
+        'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
+    ).fetchone()[0] for t in _tables}
+    _schema = raw.execute(
+        "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+    ).fetchall()
     os.close(os.open(backup_tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     dest = sqlite3.connect(f"file:{backup_tmp}?mode=rw", uri=True)
     try:
@@ -77,7 +89,18 @@ try:
     dest.close(); raw.close()
     check = sqlite3.connect(f"file:{backup_tmp}?mode=ro", uri=True)
     try:
-        check.execute("SELECT count(*) FROM memories").fetchone()
+        _check_tables = [r[0] for r in check.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        _check_counts = {t: check.execute(
+            'SELECT COUNT(*) FROM "' + t.replace('"', '""') + '"'
+        ).fetchone()[0] for t in _check_tables}
+        if _check_counts != _counts or check.execute(
+                "SELECT type,name,sql FROM sqlite_master"
+                " ORDER BY type,name").fetchall() != _schema:
+            print("backup does not match source, stopping", file=sys.stderr)
+            backup_tmp.unlink(missing_ok=True)
+            sys.exit(1)
         if check.execute("PRAGMA user_version").fetchone()[0] > mem_tool.SCHEMA_VERSION:
             print("backup schema is newer than this tool, stopping",
                   file=sys.stderr)

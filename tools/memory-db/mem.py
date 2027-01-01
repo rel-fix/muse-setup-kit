@@ -75,39 +75,32 @@ HISTORY_COLUMNS = {
 # the memory store (body, summary, source, or a recorded search miss),
 # where history and backups would keep copies. A memory *about* secret
 # handling that only contains a non-secret example can pass allow_secret.
-# The literal tuple is the one source of truth: doctor.py parses
-# (never executes) this tuple from the kit original instead of
-# keeping a copied list that can drift from the entrance guard.
-_SECRET_PATTERN_TEXTS = (
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bghp_[A-Za-z0-9]{20,}\b",
-    r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-    r"\bsk-[A-Za-z0-9_-]{20,}\b",
-    r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
-    r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}",
-    r"\bAIza[0-9A-Za-z_-]{20,}\b",
-    r"\bglpat-[A-Za-z0-9_-]{20,}\b",
-    r"\bnpm_[A-Za-z0-9]{20,}\b",
-    r"\bpypi-[A-Za-z0-9_-]{20,}\b",
-    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
-    r"(?i)\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s]{8,}",
-    r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@",
-    r"AGE-SECRET-KEY-[A-Z0-9]{20,}",
-    r"\bsk-(?:proj|ant|live)-[A-Za-z0-9_-]{16,}\b",
-    r"\bya29\.[A-Za-z0-9_-]{20,}\b",
-    r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+",
-    r"https://(?:discord|discordapp)\.com/api/webhooks/\d+/[A-Za-z0-9_-]+",
-    r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b",  # telegram bot token shape
-    r"(?i)\bAuthorization\s*:\s*(?:Basic|Bearer)\s+\S+",
-    r"(?i)\b(?:cookie|session|passwd|password|api[_-]?key|access[_-]?token|"
-    r"client[_-]?secret|auth[_-]?token)\s*[:=]\s*[^\s]{8,}",
-    r"(?:パスワード|秘密鍵|アクセスキー)\s*[:：]\s*[^\s]{4,}",
-    r"[?&](?:token|api[_-]?key|access_token|password)=[^&\s]{8,}",
-)
-_SECRET_PATTERNS = [re.compile(x) for x in _SECRET_PATTERN_TEXTS]
+# The patterns live in secret_patterns.txt beside this script, the one
+# source of truth shared with doctor.py's secret scan: a list copied
+# into code drifted, and parsing a code literal to recover it was a
+# fragile second mechanism. Loading is lazy and fails closed: a missing
+# or invalid pattern file stops the write instead of silently dropping
+# the guard, while pure reads that never check secrets still work.
+_SECRET_PATTERNS = None
+def _secret_patterns():
+    global _SECRET_PATTERNS
+    if _SECRET_PATTERNS is None:
+        path = pathlib.Path(__file__).parent / "secret_patterns.txt"
+        try:
+            lines = [l.strip() for l in path.read_text(
+                encoding="utf-8").splitlines()
+                     if l.strip() and not l.lstrip().startswith("#")]
+            if not lines:
+                raise ValueError("empty")
+            _SECRET_PATTERNS = [re.compile(x) for x in lines]
+        except (OSError, ValueError, re.error) as e:
+            raise ValueError(
+                f"secret pattern file unavailable or invalid: {path} "
+                "(place secret_patterns.txt beside mem.py from the kit; "
+                "the entrance guard does not run without it)") from e
+    return _SECRET_PATTERNS
 def _looks_secret(text):
-    return any(p.search(text or "") for p in _SECRET_PATTERNS)
+    return any(p.search(text or "") for p in _secret_patterns())
 def _check_secret(allow_secret, *texts):
     if not allow_secret and any(_looks_secret(t) for t in texts):
         raise ValueError("secret-like text must not be recorded in memory "
@@ -1008,6 +1001,10 @@ def _pre_import_backup():
         return None
     c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     try:
+        # One read snapshot for the counts/schema the backup is
+        # verified against, so a concurrent writer cannot move the
+        # source between the count and the comparison.
+        c.execute("BEGIN")
         tables = [r[0] for r in c.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
             " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
@@ -1368,12 +1365,27 @@ if __name__ == "__main__":
             text = "".join(json.dumps(r, ensure_ascii=False) + "\n"
                            for r in export_rows())
             if len(sys.argv) > 2:
+                # Write beside the target and replace atomically: an
+                # in-place truncate would destroy the previous export
+                # (the migration copy) if the write stops midway, and
+                # would follow a symlink onto an unrelated file. The
+                # replacement itself is owner-only and fsynced.
                 out = pathlib.Path(sys.argv[2])
-                fd = os.open(out, os.O_CREAT | os.O_TRUNC | os.O_WRONLY,
-                             0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(text)
-                out.chmod(0o600)
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=out.parent, prefix=f".{out.name}.", suffix=".tmp")
+                try:
+                    os.fchmod(fd, 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        f.write(text); f.flush(); os.fsync(f.fileno())
+                    os.replace(tmp_name, out)
+                    dir_fd = os.open(out.parent, os.O_DIRECTORY)
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+                except BaseException:
+                    pathlib.Path(tmp_name).unlink(missing_ok=True)
+                    raise
             else:
                 sys.stdout.write(text)
         elif cmd == "import":

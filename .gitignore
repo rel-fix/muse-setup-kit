@@ -52,8 +52,10 @@ id_rsa*
 id_ed25519*
 *credentials*
 *secret*
+!secret_patterns.txt
 *private_key*
 *private-key*
+*privatekey*
 auth.json
 .ssh/
 *.age
@@ -66,3 +68,4 @@ session*
 .aws/
 *token*
 *.jsonl
+*export*.json

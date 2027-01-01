@@ -3,5 +3,11 @@ Description=Memory DB daily reorg and backup
 
 [Service]
 Type=oneshot
-# Replace /path/to/muse-setup-kit with where you placed this kit.
-ExecStart=/usr/bin/python3 /path/to/muse-setup-kit/tools/memory-db/daily.py
+# Replace each placeholder with the recorded absolute path from the
+# overall-rules header: <memory-db> is the recorded memory tool
+# folder, <記録した目次パス> is the recorded resident index file.
+# The placed daily.py must run against the recorded database and
+# index, not the kit folder's copies or daily.py's defaults.
+Environment=MEMORY_DB=<memory-db>/memory.db
+Environment=MEMORY_INDEX=<記録した目次パス>
+ExecStart=/usr/bin/python3 <memory-db>/daily.py

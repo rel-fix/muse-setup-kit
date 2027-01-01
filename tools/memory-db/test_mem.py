@@ -161,7 +161,7 @@ checks.append(("supersede rolls back on failure",
 # daily stops on schema-version mismatch: no backup pruning, no index.
 import subprocess, shutil, os
 daily_dir = pathlib.Path(tempfile.mkdtemp())
-for name in ("mem.py", "daily.py"):
+for name in ("mem.py", "daily.py", "secret_patterns.txt"):
     shutil.copy(pathlib.Path(__file__).parent / name, daily_dir / name)
 env = dict(os.environ, MEMORY_DB=str(daily_dir / "memory.db"),
            MEMORY_INDEX=str(daily_dir / "idx.md"))
@@ -276,7 +276,7 @@ checks.append(("non-secret example can be recorded explicitly",
 # Daily end to end: waiting past deadline stays waiting (reported),
 # active past deadline completes, backup and index are produced.
 daily2 = pathlib.Path(tempfile.mkdtemp())
-for name in ("mem.py", "daily.py"):
+for name in ("mem.py", "daily.py", "secret_patterns.txt"):
     shutil.copy(pathlib.Path(__file__).parent / name, daily2 / name)
 env2 = dict(os.environ, MEMORY_DB=str(daily2 / "memory.db"),
             MEMORY_INDEX=str(daily2 / "MEMORY_index.md"))
@@ -640,6 +640,35 @@ mem.DB = _side
 checks.append(("sidecar without main database stops import",
                _refused(lambda: mem.import_rows(
                    [{"section": "事実", "summary": "x", "body": "y"}]))))
+
+# Export replaces atomically and does not follow a symlink onto an
+# unrelated file; a missing secret pattern file fails closed.
+_exp_dir = pathlib.Path(tempfile.mkdtemp())
+mem.DB = _exp_dir / "memory.db"
+mem.add("事実", "書き出し確認", "本文です")
+_victim = _exp_dir / "victim.txt"; _victim.write_text("keep me\n")
+_link = _exp_dir / "memory_export.jsonl"; _link.symlink_to(_victim)
+_r = subprocess.run([sys.executable, str(pathlib.Path(__file__).parent / "mem.py"),
+                     "export", str(_link)],
+                    env=dict(os.environ, MEMORY_DB=str(mem.DB)),
+                    capture_output=True, text=True)
+checks.append(("export does not follow symlink, replaces atomically",
+               _r.returncode == 0
+               and _victim.read_text() == "keep me\n"
+               and not _link.is_symlink()
+               and "書き出し確認" in _link.read_text()
+               and stat.S_IMODE(os.stat(_link).st_mode) == 0o600))
+_nopat = pathlib.Path(tempfile.mkdtemp())
+shutil.copy(pathlib.Path(__file__).parent / "mem.py", _nopat / "mem.py")
+_r = subprocess.run([sys.executable, str(_nopat / "mem.py"), "add",
+                     "事実", "要約", "本文"],
+                    env=dict(os.environ,
+                             MEMORY_DB=str(_nopat / "memory.db")),
+                    capture_output=True, text=True)
+checks.append(("missing secret pattern file fails closed",
+               _r.returncode == 1
+               and "secret pattern file unavailable" in _r.stderr
+               and not (_nopat / "memory.db").exists()))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

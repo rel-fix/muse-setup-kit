@@ -15,6 +15,7 @@ forms = {
              "skill-library/usage.tsv", "skill-library/evaluation_list.md",
              "skill-library/missed_openings.tsv", "memory-db/mem.py",
              "memory-db/daily.py", "memory-db/test_mem.py",
+             "memory-db/secret_patterns.txt",
              "memory-db/search_test.tsv", "todo.md",
              "memory-db/MEMORY_index.md", "skill-library/example/SKILL.md",
              "memory-db/memory.db"],
@@ -90,7 +91,8 @@ def place(root, form):
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
         if f in ("memory-db/mem.py", "memory-db/daily.py",
-                 "memory-db/test_mem.py"):
+                 "memory-db/test_mem.py",
+                 "memory-db/secret_patterns.txt"):
             shutil.copy(real_tools / pathlib.Path(f).name, p)
         elif f == "memory-db/memory.db":
             make_db(p)
@@ -545,10 +547,11 @@ r = subprocess.run([sys.executable, str(doctor), str(root3)],
                    capture_output=True, text=True, env=env)
 checks.append(("429 discrimination is manual unverified, not keyword-judged",
                r.returncode == 3 and "429 discrimination unverified" in r.stdout))
-checks.append(("secret patterns have one source in mem.py",
-               "_SECRET_PATTERN_TEXTS" in doctor.read_text()
-               and "_SECRET_PATTERN_TEXTS" in (real_tools / "mem.py").read_text()
-               and "secret_patterns = [re.compile" not in doctor.read_text()))
+checks.append(("secret patterns have one source in secret_patterns.txt",
+               "secret_patterns.txt" in doctor.read_text()
+               and "secret_patterns.txt" in (real_tools / "mem.py").read_text()
+               and "_SECRET_PATTERN_TEXTS" not in doctor.read_text()
+               and "_SECRET_PATTERN_TEXTS" not in (real_tools / "mem.py").read_text()))
 
 # Daily timer must be effectively daily and target the daily
 # service; duplicate header records, registry-side placement, and a
@@ -764,31 +767,29 @@ r = subprocess.run([sys.executable, str(doctor), str(root5)],
 checks.append(("registry-side usage record anywhere fails",
                r.returncode == 1 and "index-side record placed" in r.stdout))
 
-# Secret patterns are referenced from the kit mem.py literal tuple:
-# a pattern added there is used by doctor, and a tuple that cannot
-# be read as literal valid patterns makes the scan unverified
-# instead of crashing or silently passing.
+# Secret patterns are referenced from the kit secret_patterns.txt:
+# a pattern added there is used by doctor, and a file that cannot
+# be read as valid patterns makes the scan unverified instead of
+# crashing or silently passing.
 kit_tmp = pathlib.Path(tempfile.mkdtemp())
 (kit_tmp / "tools/memory-db").mkdir(parents=True)
 shutil.copy(doctor, kit_tmp / "tools/doctor.py")
-mem_text = (real_tools / "mem.py").read_text()
-(kit_tmp / "tools/memory-db/mem.py").write_text(mem_text.replace(
-    "_SECRET_PATTERN_TEXTS = (",
-    "_SECRET_PATTERN_TEXTS = (r'CUSTOMSECRET[0-9]+',", 1))
+patterns_text = (real_tools / "secret_patterns.txt").read_text()
+(kit_tmp / "tools/memory-db/secret_patterns.txt").write_text(
+    patterns_text + "CUSTOMSECRET[0-9]+\n")
 root8 = pathlib.Path(tempfile.mkdtemp())
 place(root8, "最小")
 (root8 / "agents/cat.md").write_text("# カテゴリ\nCUSTOMSECRET123\n")
 r = subprocess.run([sys.executable, str(kit_tmp / "tools/doctor.py"),
                     str(root8)], capture_output=True, text=True)
-checks.append(("secret pattern added in mem.py is used by doctor",
+checks.append(("secret pattern added in secret_patterns.txt is used by doctor",
                r.returncode == 1 and "secret-like text in record" in r.stdout
                and "CUSTOMSECRET123" not in r.stdout))
 (root8 / "agents/cat.md").write_text("# カテゴリ\n")
-(kit_tmp / "tools/memory-db/mem.py").write_text(
-    "_SECRET_PATTERN_TEXTS = ('[',)\n")
+(kit_tmp / "tools/memory-db/secret_patterns.txt").write_text("[\n")
 r = subprocess.run([sys.executable, str(kit_tmp / "tools/doctor.py"),
                     str(root8)], capture_output=True, text=True)
-checks.append(("unreadable secret pattern tuple is unverified",
+checks.append(("invalid secret pattern file is unverified",
                r.returncode == 3 and "secret scan unverified" in r.stdout))
 
 # Resident tier: a lowered memory is out of the resident index (and
@@ -865,6 +866,81 @@ r = subprocess.run([sys.executable, str(doctor), str(root11)],
                    capture_output=True, text=True)
 checks.append(("minimal registry-side with index record fails",
                r.returncode == 1 and "index-side record placed" in r.stdout))
+
+# Latest review: a duplicate record mid-sentence, recorded paths
+# with spaces, personal-record scope inside a shared repository,
+# an export .json, unlisted-name records as manual unverified, and
+# an installed systemd unit still carrying template placeholders.
+root12 = pathlib.Path(tempfile.mkdtemp())
+place(root12, "フル")
+make_db(root12 / "memory-db/memory.db",
+        [(1, "s", "記憶の要約", "記憶の本文です", "active")])
+(root12 / "memory-db/MEMORY_index.md").write_text(
+    "# MEMORY_index.md\n## s\n- [1] 記憶の要約\n")
+(root12 / "memory-db/search_test.tsv").write_text(
+    "query\texpected_id\tnote\n記憶の要約\t1\tx\n")
+(root12 / "AGENTS.md").write_text(
+    header_for("フル") + "\n説明文の中で導入形：最小と書く。\n")
+r = subprocess.run([sys.executable, str(doctor), str(root12)],
+                   capture_output=True, text=True)
+checks.append(("duplicate record mid-sentence fails",
+               r.returncode == 1
+               and "header record duplicated" in r.stdout))
+(root12 / "my todo").mkdir()
+(root12 / "my todo/todo.md").write_text(contents["todo.md"])
+(root12 / "my logs").mkdir()
+(root12 / "AGENTS.md").write_text(
+    header_for("フル")
+    .replace("todoの置き場所：todo.md", "todoの置き場所：my todo/todo.md")
+    .replace("ログの許す置き場所：logs", "ログの許す置き場所：my logs"))
+r = subprocess.run([sys.executable, str(doctor), str(root12)],
+                   capture_output=True, text=True)
+checks.append(("recorded paths with spaces are read whole",
+               r.returncode in (0, 3)
+               and "missing required file" not in r.stdout
+               and "recorded log location not found" not in r.stdout))
+# Personal scope: an unrelated project's todo.md in the same
+# repository is not this environment's record; an export .json
+# inside the placed folder is, and unlisted names stay unverified.
+repo = pathlib.Path(tempfile.mkdtemp())
+placed = repo / "placed"
+place(placed, "最小")
+(repo / "other").mkdir()
+(repo / "other/todo.md").write_text("# other\n")
+subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(repo), "add", "-f", "other/todo.md"],
+               check=True)
+r = subprocess.run([sys.executable, str(doctor), str(placed)],
+                   capture_output=True, text=True)
+checks.append(("unrelated todo in shared repo is out of scope",
+               "personal record tracked" not in r.stdout
+               and "records under unlisted names" in r.stdout))
+(placed / "memory_export.json").write_text("{}\n")
+r = subprocess.run([sys.executable, str(doctor), str(placed)],
+                   capture_output=True, text=True)
+checks.append(("unignored export json fails",
+               r.returncode == 1 and "not ignored by git" in r.stdout
+               and "memory_export.json" in r.stdout))
+# Installed systemd unit with unreplaced placeholders fails, even
+# though effective configuration itself stays unverified.
+units = pathlib.Path(tempfile.mkdtemp())
+(units / "memory-db-daily.service").write_text(
+    "[Unit]\n[Service]\nType=oneshot\n"
+    "Environment=MEMORY_INDEX=<記録した目次パス>\n"
+    "ExecStart=/usr/bin/python3 <memory-db>/daily.py\n")
+(units / "memory-db-daily.timer").write_text(
+    "[Unit]\n[Timer]\nOnCalendar=daily\n[Install]\n"
+    "WantedBy=timers.target\n")
+(root12 / "AGENTS.md").write_text(
+    header_for("フル").replace("既存の定期実行", "systemd"))
+import os as _os
+r = subprocess.run([sys.executable, str(doctor), str(root12)],
+                   capture_output=True, text=True,
+                   env=dict(_os.environ,
+                            MUSE_DOCTOR_SYSTEMD_DIRS=str(units)))
+checks.append(("installed unit with placeholders fails",
+               r.returncode == 1
+               and "placeholder not replaced in installed unit" in r.stdout))
 
 bogus = subprocess.run([sys.executable, str(doctor), "--form", "bogus", "."],
                        capture_output=True, text=True)
