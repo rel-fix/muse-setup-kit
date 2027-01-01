@@ -21,7 +21,10 @@ wiring recorded as systemd with no daily unit installed in a
 systemd unit directory, or masked there. Entities outside the placed folder (existing memory, existing
 task management, registry-side registration, an existing scheduler,
 a log location that does not exist here) are likewise unverified,
-never a silent pass. Safety/429 wording has one source of truth (the overall
+never a silent pass. A skill description's presence is mechanical,
+but whether it actually describes when to use the skill is a meaning
+check doctor cannot decide; that is likewise unverified, and no
+length threshold stands in for it. Safety/429 wording has one source of truth (the overall
 rules); doctor does not keyword-judge the 429 discrimination (that
 repeatedly passed on word presence alone), so it is reported as
 unverified for a manual check against the overall rules. Secret
@@ -75,7 +78,7 @@ def header_token(text, label):
     if not value or value.startswith("<"):
         return None
     return re.split(r"[\s、<]", value, maxsplit=1)[0] or None
-recorded_form = memory_dir = index_file = log_dir = todo_path = None
+recorded_form = memory_dir = index_file = log_dir = log_file = todo_path = None
 if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
     m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
@@ -166,9 +169,11 @@ if agents.is_file():
     if header_path_value("todoの置き場所") == "既存のタスク管理":
         unverified.append("existing task management unverified (未確認): "
                           "the existing task entity is a visual check")
-        if (root / "todo.md").exists():
-            issues.append("todo.md placed but existing task management "
-                          "is the source of truth")
+        for f in sorted(root.rglob("todo.md")):
+            if ".git" not in f.parts:
+                issues.append("todo.md placed but existing task "
+                              "management is the source of truth "
+                              f"{f.relative_to(root)}")
     log_value = header_path_value("ログの許す置き場所")
     if log_value:
         log_path = pathlib.Path(log_value)
@@ -177,8 +182,13 @@ if agents.is_file():
         if not log_path.exists():
             unverified.append("log location unverified (未確認): "
                               f"recorded log location not found {log_value}")
-        else:
+        elif log_path.is_dir():
             log_dir = log_path
+        else:
+            # A recorded log location that is a file is that file
+            # itself (a personal record whatever its name), not a
+            # directory scope that silently matches nothing.
+            log_file = log_path
 
 required = [agents, intake, root / "secret_patterns.txt"]
 if form in ("partial", "full"):
@@ -484,9 +494,8 @@ if form == "full" and memory_dir is not None:
 if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if header_token(header, "スキル登録の正本") == "登録側":
-        if index.exists():
-            issues.append("index-side record placed but registry is source INDEX.md")
-        for name in ("usage.tsv", "missed_openings.tsv", "evaluation_list.md"):
+        for name in ("INDEX.md", "usage.tsv", "missed_openings.tsv",
+                     "evaluation_list.md"):
             for f in sorted(root.rglob(name)):
                 if ".git" not in f.parts:
                     issues.append("index-side record placed but registry "
@@ -543,6 +552,20 @@ for f in sorted(root.rglob("secret_patterns.txt")):
         continue
     issues.append("secret patterns copy placed outside the recorded "
                   f"locations {f.relative_to(root)}")
+# Index-side records have one home (skill-library/): a second copy
+# elsewhere is a second source of truth for usage/candidates, the
+# same double-registration the registry-side branch already flags.
+if agents.is_file():
+    _hdr = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    if header_token(_hdr, "スキル登録の正本") == "索引":
+        for name in ("INDEX.md", "usage.tsv", "missed_openings.tsv",
+                     "evaluation_list.md"):
+            for f in sorted(root.rglob(name)):
+                if ".git" in f.parts:
+                    continue
+                if f.parent.resolve() != (root / "skill-library").resolve():
+                    issues.append("index-side record placed outside "
+                                  f"skill-library {f.relative_to(root)}")
 # When the index is the registry source of truth, the placed skill
 # library must actually hold the kit skills for the form (the optional
 # codebase-explanation may be absent; registry-side placement is
@@ -557,10 +580,18 @@ if form in ("partial", "full") and agents.is_file():
             issues.append("sqlite_memory_index placed but form is not full")
         if index.is_file():
             index_text = index.read_text(errors="replace")
-            # Placed but not registered in the index means the skill
-            # is never opened through the source of truth.
+            # Registered means a row whose skill-name cell is exactly
+            # the name: a substring (a longer name, a mention in a
+            # description) must not register a skill that has no row.
+            registered = set()
+            for line in index_text.splitlines():
+                if line.startswith("|") and "---" not in line:
+                    cells = [c.strip().strip("`") for c in
+                             line.strip().strip("|").split("|")]
+                    if len(cells) >= 2:
+                        registered.add(cells[1])
             for name in sorted(expected):
-                if name not in index_text:
+                if name not in registered:
                     issues.append(f"kit skill not registered in index {name}")
             if intake.is_file():
                 in_table = False
@@ -574,7 +605,7 @@ if form in ("partial", "full") and agents.is_file():
                              line.strip().strip("|").split("|")]
                     if len(cells) >= 2 and re.fullmatch(
                             r"[A-Za-z0-9_-]+", cells[1]) \
-                            and cells[1] not in index_text:
+                            and cells[1] not in registered:
                         issues.append("intake skill not registered in "
                                       f"index {cells[1]}")
 
@@ -612,9 +643,11 @@ if agents.is_file():
 # of truth is SKILL.md itself), and kit skills must match the kit
 # originals. Safety/429 wording is not re-judged per skill: the
 # overall rules are the source of truth and skills reference them.
-skill_root = root / "skill-library"
-if skill_root.is_dir():
-    for f in sorted(skill_root.rglob("SKILL.md")):
+_described_skills = 0
+for f in sorted(root.rglob("SKILL.md")):
+    if ".git" in f.parts:
+        continue
+    if True:
         if not f.is_file():
             continue
         body = f.read_text(errors="replace")
@@ -623,8 +656,10 @@ if skill_root.is_dir():
         desc_m = re.search(r"^description:\s*(\S.*)$", head, re.M)
         if not name_m or name_m.group(1).strip("\"'") != f.parent.name:
             issues.append(f"skill name does not match folder {f.relative_to(root)}")
-        if not desc_m or len(desc_m.group(1).strip("\"'")) < 10:
+        if not desc_m or not desc_m.group(1).strip("\"' "):
             issues.append(f"skill description missing {f.relative_to(root)}")
+        else:
+            _described_skills += 1
         if f.parent.name in kit_skills | {"sqlite_memory_index",
                                            "codebase-explanation"}:
             variants = []
@@ -644,6 +679,17 @@ if skill_root.is_dir():
             if not (f.parent / target.split("#")[0]).exists():
                 issues.append(f"broken skill link {f.relative_to(root)} {target}")
 
+if _described_skills:
+    # Presence is checked above; whether a description actually
+    # says when to use the skill (and how it differs from similar
+    # ones) is a meaning judgement. A length threshold passed
+    # long-but-wrong descriptions and failed short-but-right ones,
+    # so the meaning check is unverified (未確認, exit 3) for a
+    # manual read, never a silent pass.
+    unverified.append(
+        "skill description meaning unverified (未確認): "
+        f"{_described_skills} placed skill description(s) are a "
+        "manual check that each says when to use the skill")
 def check_tsv(path, header, columns, date_first=True):
     if not path.is_file():
         return []
@@ -770,9 +816,11 @@ for unit_root in [root] + ([memory_dir] if memory_dir is not None
 
 # Personal records must not be tracked, or left unignored, in any git
 # repository covering or nested inside the placed folder, the memory
-# tool folder, the recorded index/todo, or the recorded log location
-# (templates/ in the kit itself is excluded: those are the blank
-# forms, not records). The recorded index file is a personal record
+# tool folder, the recorded index/todo, or the recorded log location.
+# No folder name exempts a record: a personal record kept under
+# templates/ in the placed folder is still a personal record (the
+# kit's own blank forms are not a placed environment). The recorded
+# index file is a personal record
 # whatever its name, and so is any file under the recorded log
 # location. File lists are read NUL-separated: the quoted form git
 # prints for non-ASCII names would not match the patterns below.
@@ -800,7 +848,7 @@ def _add_git_root(d):
 for start_dir in [root, memory_dir,
                   index_file.parent if index_file else None,
                   todo_path.parent if todo_path else None,
-                  log_dir]:
+                  log_dir, log_file.parent if log_file else None]:
     if start_dir is None:
         continue
     d = start_dir if start_dir.is_dir() else start_dir.parent
@@ -827,20 +875,28 @@ def _covered_by_git(path):
 for _scope, _label in ((root, "the placed folder"),
                        (memory_dir, "the memory tool folder"),
                        (log_dir, "the recorded log location"),
+                       (log_file, "the recorded log location"),
                        (index_file, "the recorded memory index"),
                        (todo_path, "the recorded todo file")):
     if not _covered_by_git(_scope):
         unverified.append("personal record exclusion unverified (未確認): "
                           f"no git repository covers {_label}")
 for git_root in git_roots:
+    # Inherited GIT_* variables (GIT_DIR and friends, e.g. from a
+    # hook or a wrapper) would point ls-files at a different
+    # repository than the one covering this scope and pass on its
+    # file list; judge the repository on disk, not the caller's env.
+    _git_env = {k: v for k, v in os.environ.items()
+                if not k.startswith("GIT_")}
     try:
         _tracked = subprocess.run(["git", "-C", str(git_root),
                                    "ls-files", "-z"],
-                                  capture_output=True, text=True, timeout=10)
+                                  capture_output=True, text=True, timeout=10,
+                                  env=_git_env)
         _untracked = subprocess.run(
             ["git", "-C", str(git_root), "ls-files", "-z", "--others",
              "--exclude-standard"],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10, env=_git_env)
         if _tracked.returncode != 0 or _untracked.returncode != 0:
             raise OSError("git ls-files failed")
         tracked = [n for n in _tracked.stdout.split("\0") if n]
@@ -869,7 +925,7 @@ for git_root in git_roots:
                 return True
             except (ValueError, OSError):
                 continue
-        for target_file in (index_file, todo_path):
+        for target_file in (index_file, todo_path, log_file):
             if target_file is not None:
                 try:
                     if name == target_file.resolve().relative_to(
@@ -881,18 +937,23 @@ for git_root in git_roots:
     def is_personal(name):
         if not _in_scope(name):
             return False
-        try:
-            rel_root = (git_root / name).resolve().relative_to(
-                root.resolve()).as_posix()
-        except (ValueError, OSError):
-            rel_root = name
-        if rel_root.startswith("templates/"):
-            return False
-        if pathlib.Path(name).name == "secret_patterns.txt":
-            return False  # kit data file (patterns, not a secret)
+        # The pattern file is exempt only at its recorded locations
+        # (beside the overall rules, and beside the tool when that
+        # folder is outside the root): the same name anywhere else
+        # is a secret-named file like any other, not the kit data.
+        for placed_patterns in (root / "secret_patterns.txt",
+                                (memory_dir / "secret_patterns.txt")
+                                if memory_dir is not None else None):
+            if placed_patterns is not None:
+                try:
+                    if name == placed_patterns.resolve().relative_to(
+                            git_root.resolve()).as_posix():
+                        return False
+                except ValueError:
+                    pass
         if personal.search(name):
             return True
-        for target in (index_file, todo_path):
+        for target in (index_file, todo_path, log_file):
             if target is not None:
                 try:
                     if name == target.resolve().relative_to(
@@ -954,7 +1015,7 @@ def looks_secret(text):
 
 scan_roots = [root] + [d for d in (memory_dir, log_dir)
                        if d is not None and d.is_dir()]
-scan_files = [f for f in (index_file, todo_path)
+scan_files = [f for f in (index_file, todo_path, log_file)
               if f is not None and f.is_file()]
 for unit in installed_daily.values():
     scan_files.append(unit)
@@ -1013,6 +1074,15 @@ def scan_file(f):
                                  ".service", ".timer", ".conf",
                                  ".pem", ".key", "") \
             and not f.name.startswith(".env"):
+        # A suffix the scan cannot read as text (wallet.dat, a
+        # keystore, a lock/tmp copy) is not clean by default: it is
+        # unverified, like the compressed/image records above.
+        try:
+            shown = f.relative_to(root)
+        except ValueError:
+            shown = f
+        unverified.append("secret scan unverified (未確認): "
+                          f"unscannable record {shown}")
         return
     if f.stat().st_size > 2_000_000:
         unverified.append("secret scan unverified (未確認): "

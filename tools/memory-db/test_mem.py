@@ -722,17 +722,29 @@ checks.append(("sidecar without main database stops migrate and add",
 # Secret patterns are found beside the overall rules (an ancestor of
 # the tool folder), not only beside mem.py.
 _anc = pathlib.Path(tempfile.mkdtemp())
-(_anc / "tools").mkdir()
-shutil.copy(pathlib.Path(__file__).parent / "mem.py", _anc / "tools/mem.py")
+(_anc / "mid/tools").mkdir(parents=True)
+shutil.copy(pathlib.Path(__file__).parent / "mem.py",
+            _anc / "mid/tools/mem.py")
+# A weak copy in an intermediate ancestor (no overall rules there)
+# must not shadow the placed copy beside AGENTS.md.
+(_anc / "mid/secret_patterns.txt").write_text("CUSTOMONLY[0-9]+\n")
+(_anc / "AGENTS.md").write_text("# rules\n")
 shutil.copy(pathlib.Path(__file__).parent.parent.parent / "templates"
             / "secret_patterns.txt", _anc / "secret_patterns.txt")
-_r = subprocess.run([sys.executable, str(_anc / "tools/mem.py"), "add",
-                     "事実", "要約", "本文です"],
+_r = subprocess.run([sys.executable, str(_anc / "mid/tools/mem.py"),
+                     "add", "事実", "要約", "本文です"],
                     env=dict(os.environ,
                              MEMORY_DB=str(_anc / "memory.db")),
                     capture_output=True, text=True)
-checks.append(("secret patterns found in ancestor folder",
-               _r.returncode == 0 and (_anc / "memory.db").exists()))
+_r2 = subprocess.run([sys.executable, str(_anc / "mid/tools/mem.py"),
+                      "add", "事実", "秘密", "token " + "ghp_" + "A" * 24],
+                     env=dict(os.environ,
+                              MEMORY_DB=str(_anc / "memory.db")),
+                     capture_output=True, text=True)
+checks.append(("secret patterns beside overall rules, intermediate "
+               "copy does not shadow",
+               _r.returncode == 0 and (_anc / "memory.db").exists()
+               and _r2.returncode != 0))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

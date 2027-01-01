@@ -460,7 +460,7 @@ checks.append(("similar search row is unverified, exit 3 not pass",
 # Skill without safety minimum, secret in a category file, personal
 # record shapes beyond the old list.
 skill = root / "skill-library/reference_use/SKILL.md"
-skill.write_text("---\nname: other\ndescription: \"x\"\n---\n# reference_use\n")
+skill.write_text("---\nname: other\ndescription:\n---\n# reference_use\n")
 r = run_doctor()
 checks.append(("skill name/description mismatch fails",
                r.returncode == 1 and "does not match folder" in r.stdout
@@ -1037,6 +1037,88 @@ checks.append(("recorded paths with commas are read whole",
                and "missing required file" not in r.stdout
                and "recorded log location not found" not in r.stdout
                and "invalid todo location" not in r.stdout))
+
+
+# Latest review batch: personal-record exemptions are exact locations
+# only, description meaning is unverified (no length threshold),
+# index registration is an exact row, branch records have one home,
+# and unscannable records are unverified rather than clean.
+root15 = pathlib.Path(tempfile.mkdtemp())
+place(root15, "部分")
+_idx = root15 / "skill-library/INDEX.md"
+_idx.write_text(_idx.read_text().replace(
+    "| 例 | reference_use |", "| 例 | reference_use_extra |"))
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True)
+checks.append(("index substring does not register a skill",
+               r.returncode == 1
+               and "kit skill not registered in index reference_use"
+               in r.stdout))
+_idx.write_text(_idx.read_text().replace(
+    "| 例 | reference_use_extra |", "| 例 | reference_use |"))
+(root15 / "other").mkdir()
+(root15 / "other/usage.tsv").write_text("date\tname\tscene\n")
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True)
+checks.append(("index-side record outside skill-library fails",
+               r.returncode == 1
+               and "outside skill-library other/usage.tsv" in r.stdout))
+(root15 / "other/usage.tsv").unlink()
+(root15 / "elsewhere/custom").mkdir(parents=True)
+(root15 / "elsewhere/custom/SKILL.md").write_text(
+    "---\nname: other\ndescription: \"短い\"\n---\n# custom\n")
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True)
+checks.append(("skill outside skill-library is still checked",
+               r.returncode == 1
+               and "does not match folder elsewhere/custom/SKILL.md"
+               in r.stdout))
+(root15 / "elsewhere/custom/SKILL.md").write_text(
+    "---\nname: custom\ndescription: \"短い\"\n---\n# custom\n")
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True)
+checks.append(("short description: meaning unverified, not missing",
+               r.returncode == 3
+               and "skill description meaning unverified" in r.stdout
+               and "description missing" not in r.stdout))
+(root15 / "wallet.dat").write_bytes(b"\x00\x01")
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True)
+checks.append(("unscannable record is secret-scan unverified",
+               "unscannable record wallet.dat" in r.stdout))
+(root15 / "wallet.dat").unlink()
+subprocess.run(["git", "-C", str(root15), "init", "-q"], check=True)
+(root15 / "templates").mkdir()
+(root15 / "templates/todo.md").write_text("# personal\n")
+(root15 / "sub").mkdir()
+shutil.copy(root15 / "secret_patterns.txt",
+            root15 / "sub/secret_patterns.txt")
+subprocess.run(["git", "-C", str(root15), "add", "-f",
+                "templates/todo.md", "sub/secret_patterns.txt"],
+               check=True)
+import os as _os
+r = subprocess.run([sys.executable, str(doctor), str(root15)],
+                   capture_output=True, text=True,
+                   env=dict(_os.environ, GIT_DIR="/nonexistent-git-dir"))
+checks.append(("templates/ and stray secret_patterns are personal, "
+               "inherited GIT_DIR does not redirect the check",
+               r.returncode == 1
+               and "personal record tracked by git templates/todo.md"
+               in r.stdout
+               and "personal record tracked by git "
+                   "sub/secret_patterns.txt" in r.stdout))
+root16 = pathlib.Path(tempfile.mkdtemp())
+place(root16, "最小")
+(root16 / "sub").mkdir()
+(root16 / "sub/todo.md").write_text("# todo\n")
+(root16 / "sub/INDEX.md").write_text("# index\n")
+r = subprocess.run([sys.executable, str(doctor), str(root16)],
+                   capture_output=True, text=True)
+checks.append(("existing-task todo and registry INDEX anywhere fail",
+               r.returncode == 1
+               and "todo.md placed but existing task" in r.stdout
+               and "index-side record placed but registry is source "
+                   "sub/INDEX.md" in r.stdout))
 
 for name, ok in checks:
     print(name, "ok" if ok else "FAIL")

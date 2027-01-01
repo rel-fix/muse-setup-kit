@@ -81,7 +81,10 @@ HISTORY_COLUMNS = {
 # doctor.py's secret scan: a list copied into code drifted, and parsing
 # a code literal to recover it was a fragile second mechanism. This
 # tool finds that placed copy via $MEMORY_SECRET_PATTERNS, beside this
-# script, or in an ancestor folder (the placed root), and in the kit
+# script (the recorded copy when the tool folder is outside the
+# placed root), or in an ancestor folder that also holds the overall
+# rules (AGENTS.md) -- a secret_patterns.txt in some other ancestor
+# is not the placed copy and must not shadow it -- and in the kit
 # layout via ../../templates/. Loading is lazy and fails closed: a
 # missing or invalid pattern file stops the write instead of silently
 # dropping the guard, while pure reads that never check secrets work.
@@ -92,7 +95,8 @@ def _secret_pattern_path():
         return pathlib.Path(env)
     here = pathlib.Path(__file__).resolve().parent
     candidates = [here / "secret_patterns.txt"]
-    candidates += [d / "secret_patterns.txt" for d in here.parents]
+    candidates += [d / "secret_patterns.txt" for d in here.parents
+                   if (d / "AGENTS.md").is_file()]
     candidates.append(here.parent.parent / "templates" / "secret_patterns.txt")
     for path in candidates:
         if path.is_file():
