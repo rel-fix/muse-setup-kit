@@ -12,6 +12,8 @@ MEMORY*.md.*.bak
 usage.tsv
 missed_openings.tsv
 evaluation_list.md
+document_registry.md
+!/templates/document_registry.md
 search_test.tsv
 log_copies.tsv
 aggregation_start.txt

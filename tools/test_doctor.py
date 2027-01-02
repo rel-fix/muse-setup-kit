@@ -120,8 +120,9 @@ def header_for(form):
             if form == "フル" else "")
     todo = "既存のタスク管理" if form == "最小" else "todo.md"
     registry = "登録側" if form == "最小" else "索引"
+    ledger = "" if form == "最小" else "文書台帳の置き場所：置かない、"
     return (f"- 導入形：{form}、記憶の正本：{source}、キットの版：test、{tool}"
-            f"todoの置き場所：{todo}、スキル登録の正本：{registry}、"
+            f"todoの置き場所：{todo}、スキル登録の正本：{registry}、{ledger}"
             "ログの許す置き場所：logs\n"
             "## 安全側の最低限\n承認・秘密・外部コンテンツ・制限兆候。429は枠切れと制限兆候を見分ける。\n"
             "## 場面とカテゴリの対応\n"
@@ -1545,6 +1546,99 @@ _intake30 = (_kit30 / "skills/skill-intake-review/SKILL.md").read_text()
 checks.append(("aggregation backups have decidable .bak names",
                "usage.tsv.YYYYMMDD-HHMMSS.bak" in _intake30
                and "INDEX.md.YYYYMMDD-HHMMSS.bak" in _intake30))
+
+
+# Document registry: the record field is required in the partial and
+# full forms (ledger path / existing mechanism / not placed), absent
+# in minimal, and doctor judges only the ledger's shape when placed.
+def _ledger_root(value, body=None):
+    rroot = pathlib.Path(tempfile.mkdtemp())
+    place(rroot, "部分")
+    agents_p = rroot / "AGENTS.md"
+    agents_p.write_text(agents_p.read_text().replace(
+        "文書台帳の置き場所：置かない", f"文書台帳の置き場所：{value}"))
+    if body is not None:
+        (rroot / "document_registry.md").write_text(body)
+    (rroot / "docs").mkdir(exist_ok=True)
+    (rroot / "docs/index.md").write_text("# 索引\n")
+    return rroot
+_LEDGER_HEAD = ("# 文書台帳\n"
+    "| 置き場所 | 用途 | 正本かどうか | 最新版の識別方法 | 保管期限 | 削除可否 | 索引の置き場所 |\n"
+    "|---|---|---|---|---|---|---|\n")
+_LEDGER_ROW = "| docs | 案件文書 | 正本 | コミット | 期限なし | 不可 | docs/index.md |\n"
+rroot = _ledger_root("document_registry.md", _LEDGER_HEAD + _LEDGER_ROW)
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry placed passes",
+               r.returncode in (0, 3) and "document registry" not in r.stdout))
+rroot = _ledger_root("置かない")
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry not placed is silent",
+               r.returncode in (0, 3) and "document registry" not in r.stdout))
+rroot = _ledger_root("既存の仕組み")
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry existing mechanism is unverified",
+               r.returncode == 3 and "document registry unverified" in r.stdout))
+rroot = _ledger_root("document_registry.md",
+                     _LEDGER_HEAD.replace("削除可否", "消せるか") + _LEDGER_ROW)
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry bad columns fail",
+               r.returncode == 1 and "document registry columns" in r.stdout))
+rroot = _ledger_root("document_registry.md",
+                     _LEDGER_HEAD + _LEDGER_ROW + _LEDGER_ROW)
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry duplicate location fails",
+               r.returncode == 1 and "document registry duplicate" in r.stdout))
+rroot = _ledger_root("document_registry.md",
+                     _LEDGER_HEAD + _LEDGER_ROW.replace("不可", "たぶん"))
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry bad deletable value fails",
+               r.returncode == 1 and "document registry deletable" in r.stdout))
+rroot = _ledger_root("document_registry.md",
+                     _LEDGER_HEAD + _LEDGER_ROW.replace("docs/index.md", "docs/none.md"))
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry missing index path fails",
+               r.returncode == 1 and "document registry index not found" in r.stdout))
+rroot = pathlib.Path(tempfile.mkdtemp())
+place(rroot, "部分")
+_ap = rroot / "AGENTS.md"
+_ap.write_text(_ap.read_text().replace("文書台帳の置き場所：置かない、", ""))
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry record missing fails",
+               r.returncode == 1
+               and "document registry location not recorded" in r.stdout))
+rroot = pathlib.Path(tempfile.mkdtemp())
+place(rroot, "最小")
+_ap = rroot / "AGENTS.md"
+_ap.write_text(_ap.read_text().replace(
+    "ログの許す置き場所：logs",
+    "文書台帳の置き場所：置かない、ログの許す置き場所：logs"))
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry record in minimal fails",
+               r.returncode == 1
+               and "document registry recorded but form is minimal" in r.stdout))
+_kit31 = real_tools.parent.parent
+_tmpl31 = (_kit31 / "templates/document_registry.md")
+_agents31 = (_kit31 / "templates/AGENTS.md").read_text()
+checks.append(("document registry template and rules are placed",
+               _tmpl31.is_file()
+               and all(c in _tmpl31.read_text() for c in
+                       ("置き場所", "用途", "正本かどうか", "最新版の識別方法",
+                        "保管期限", "削除可否", "索引の置き場所"))
+               and "文書台帳の置き場所" in _agents31
+               and "旧アドレスの残存0件" in _agents31
+               and "参照先の実在" in _agents31
+               and "旧アドレスの残存0件" in (_kit31 / "SETUP.md").read_text()
+               and "文書台帳" in (_kit31 / "README.md").read_text()))
+
 
 
 for name, ok in checks:

@@ -62,7 +62,8 @@ evaluation = root / "skill-library" / "evaluation_list.md"
 form_names = {"最小": "minimal", "部分": "partial", "フル": "full", "完成形": "partial", "記憶DB移行形": "full"}
 RECORD_LABELS = ("導入形", "記憶の正本", "キットの版", "記憶ツールの置き場所",
                  "記憶目次の置き場所", "記憶の日次処理の配線",
-                 "todoの置き場所", "スキル登録の正本", "ログの許す置き場所")
+                 "todoの置き場所", "スキル登録の正本", "文書台帳の置き場所",
+                 "ログの許す置き場所")
 def header_record(text, label):
     # A value runs to the next known record label or the end of the
     # line: paths with spaces or 、 in them are read whole, where
@@ -246,6 +247,89 @@ if agents.is_file():
     _log = header_record(header, "ログの許す置き場所")
     if not _log or _log.startswith("<"):
         issues.append("log location not recorded in AGENTS.md")
+if agents.is_file():
+    # Document registry: required record in the partial and full
+    # forms, choosing a ledger path, the existing mechanism, or not
+    # placing one. Minimal does not carry the field at all (like the
+    # full-only memory fields, presence itself is the contradiction).
+    # Doctor judges only the placed ledger's shape: columns,
+    # duplicate locations, deletable values, and that recorded
+    # locations and index paths exist. It does not scan references
+    # in document bodies; rewiring after a move is a procedure rule
+    # in the overall rules, checked by the mover.
+    header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
+    _ledger = header_record(header, "文書台帳の置き場所")
+    if form == "minimal":
+        if "文書台帳の置き場所：" in agents.read_text(errors="replace").replace(":", "："):
+            issues.append("document registry recorded but form is minimal")
+    elif not _ledger or _ledger.startswith("<"):
+        issues.append("document registry location not recorded in AGENTS.md")
+    elif _ledger == "置かない":
+        pass  # a decided choice: no check, no unverified
+    elif _ledger == "既存の仕組み":
+        unverified.append("document registry unverified (未確認): "
+                          "the existing document management is a visual check")
+    else:
+        _ledger_path = pathlib.Path(_ledger)
+        if not _ledger_path.is_absolute():
+            _ledger_path = root / _ledger_path
+        if not _ledger_path.is_file():
+            issues.append(f"document registry not found {_ledger}")
+        elif _ledger_path.stat().st_size == 0:
+            issues.append(f"document registry is empty {_ledger}")
+        else:
+            _cols = ["置き場所", "用途", "正本かどうか", "最新版の識別方法",
+                     "保管期限", "削除可否", "索引の置き場所"]
+            _rows = []
+            _seen_header = False
+            for _line in _ledger_path.read_text(errors="replace").splitlines():
+                _line = _line.strip()
+                if not (_line.startswith("|") and _line.endswith("|")):
+                    continue
+                _cells = [c.strip() for c in _line.strip("|").split("|")]
+                if _cells == _cols:
+                    _seen_header = True
+                    continue
+                if all(set(c) <= set("-: ") and c for c in _cells):
+                    continue
+                if _seen_header:
+                    _rows.append(_cells)
+            if not _seen_header:
+                issues.append("document registry columns missing or wrong "
+                              f"{_ledger}")
+            _seen_locations = set()
+            for _cells in _rows:
+                if len(_cells) != len(_cols) or not all(_cells):
+                    issues.append("document registry row format "
+                                  f"{_ledger}: {' | '.join(_cells)}")
+                    continue
+                _loc, _purpose, _source, _latest, _retention, _del, _idx = _cells
+                if "<" in _loc or ">" in _loc:
+                    issues.append("document registry row is an unreplaced "
+                                  f"template {_ledger}: {_loc}")
+                    continue
+                _key = _loc.rstrip("/")
+                if _key in _seen_locations:
+                    issues.append(f"document registry duplicate location {_loc}")
+                _seen_locations.add(_key)
+                _loc_path = pathlib.Path(_loc)
+                if not _loc_path.is_absolute():
+                    _loc_path = root / _loc_path
+                if not _loc_path.exists():
+                    issues.append(f"document registry location not found {_loc}")
+                if _source not in ("正本", "従", "対象外"):
+                    issues.append("document registry source value invalid "
+                                  f"{_loc}: {_source}")
+                if _del not in ("可", "不可"):
+                    issues.append("document registry deletable value invalid "
+                                  f"{_loc}: {_del}")
+                if _idx != "なし":
+                    _idx_path = pathlib.Path(_idx)
+                    if not _idx_path.is_absolute():
+                        _idx_path = root / _idx_path
+                    if not _idx_path.exists():
+                        issues.append("document registry index not found "
+                                      f"{_loc}: {_idx}")
 if agents.is_file():
     header = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
     if not header_token(header, "キットの版"):
@@ -1011,7 +1095,7 @@ for unit_root in [root] + ([memory_dir] if memory_dir is not None
 # only, never quoted.
 personal = re.compile(
     r"(^|/)((?-i:MEMORY)[^/]*\.md|todo\.md|usage\.tsv|missed_openings\.tsv|"
-    r"evaluation_list\.md|memory\.db|search_test\.tsv|log_copies\.tsv|"
+    r"evaluation_list\.md|document_registry\.md|memory\.db|search_test\.tsv|log_copies\.tsv|"
     r"aggregation_start\.txt|memory_backup_[^/]*|memory_migration_[^/]*)(/.*)?$"
     r"|(^|/)audit_[^/]*\.md(/.*)?$"
     r"|(^|/)(\.env[^/]*|\.envrc|\.netrc|\.npmrc|\.pypirc|"
