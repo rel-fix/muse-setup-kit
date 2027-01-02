@@ -1639,6 +1639,82 @@ checks.append(("document registry template and rules are placed",
                and "旧アドレスの残存0件" in (_kit31 / "SETUP.md").read_text()
                and "文書台帳" in (_kit31 / "README.md").read_text()))
 
+# The recorded ledger is a personal record under any name or place,
+# like the recorded index/todo: a custom-named ledger must not slip
+# into git tracked or unignored just because it is not called
+# document_registry.md.
+rroot = _ledger_root("notes/my_ledger.md")
+(rroot / "notes").mkdir(exist_ok=True)
+(rroot / "notes/my_ledger.md").write_text(_LEDGER_HEAD + _LEDGER_ROW)
+subprocess.run(["git", "-C", str(rroot), "init", "-q"], check=True)
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("recorded ledger under a custom name unignored fails",
+               r.returncode == 1
+               and "personal record not ignored by git notes/my_ledger.md"
+               in r.stdout))
+subprocess.run(["git", "-C", str(rroot), "add", "-f", "notes/my_ledger.md"],
+               check=True)
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("recorded ledger under a custom name tracked fails",
+               r.returncode == 1
+               and "personal record tracked by git notes/my_ledger.md"
+               in r.stdout))
+checks.append(("setup gitignore integration names the recorded ledger",
+               "記録した文書台帳" in (_kit31 / "SETUP.md").read_text()
+               and "記録した文書台帳" in (_kit31 / "README.md").read_text()))
+
+# Duplicate locations are judged after normalizing spelling variants
+# (trailing slash, ./, doubled slash, .. segments, absolute spelling,
+# a symlink alias), not by the raw cell text.
+rroot = _ledger_root("document_registry.md")
+(rroot / "sub").mkdir(exist_ok=True)
+try:
+    (rroot / "docs-link").symlink_to(rroot / "docs",
+                                     target_is_directory=True)
+    _link_row = "| docs-link | 案件文書 | 従 | コミット | 期限なし | 不可 | なし |\n"
+except OSError:
+    _link_row = ""
+_variants = "".join(
+    f"| {loc} | 案件文書 | 従 | コミット | 期限なし | 不可 | なし |\n"
+    for loc in ("docs", "docs/", "./docs", "docs//", "sub/../docs",
+                str(rroot / "docs")))
+(rroot / "document_registry.md").write_text(
+    _LEDGER_HEAD + _variants + _link_row)
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry duplicate spelling variants fail",
+               r.returncode == 1
+               and r.stdout.count("document registry duplicate location")
+               >= (6 if _link_row else 5)))
+
+# Unreplaced template wording is caught in every column, not only the
+# location cell; a legitimate value that merely contains < or > as
+# text is not a template.
+rroot = _ledger_root("document_registry.md")
+for _d in ("docs2", "docs3", "docs4"):
+    (rroot / _d).mkdir(exist_ok=True)
+(rroot / "document_registry.md").write_text(
+    _LEDGER_HEAD
+    + "| docs | <用途> | 正本 | コミット | 期限なし | 不可 | なし |\n"
+    + "| docs2 | 案件文書 | 正本 | <版・日付・コミット等> | 期限なし | 不可 | なし |\n"
+    + "| docs3 | 案件文書 | 正本 | コミット | <期限なし／日付／条件> | 不可 | なし |\n"
+    + "| docs4 | 案件文書 | 正本 | コミット | 期限なし | 不可 | <path または なし> |\n")
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry template residue in any column fails",
+               r.returncode == 1
+               and r.stdout.count("document registry row is an unreplaced")
+               >= 4))
+rroot = _ledger_root(
+    "document_registry.md",
+    _LEDGER_HEAD
+    + "| docs | 上限 < 10件の生成物 | 正本 | v1 < v2 で識別 | <30日で廃棄 | 不可 | docs/index.md |\n")
+r = subprocess.run([sys.executable, str(doctor), str(rroot)],
+                   capture_output=True, text=True)
+checks.append(("document registry angle brackets in values pass",
+               r.returncode in (0, 3) and "document registry" not in r.stdout))
 
 
 for name, ok in checks:

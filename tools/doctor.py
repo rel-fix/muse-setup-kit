@@ -81,6 +81,7 @@ def header_token(text, label):
         return None
     return re.split(r"[\s、<]", value, maxsplit=1)[0] or None
 recorded_form = memory_dir = index_file = log_dir = log_file = todo_path = None
+ledger_file = None
 if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])  # header records only
     m = re.search(r"導入形[:：]\s*(最小|部分|フル|完成形|記憶DB移行形)(?=[、\s<]|$)", text)
@@ -96,6 +97,15 @@ if agents.is_file():
         index_file = pathlib.Path(_v)
         if not index_file.is_absolute():
             index_file = root / index_file
+    # The recorded document ledger is a personal record under
+    # whatever name and place it was recorded at, like the recorded
+    # index/todo: the fixed name document_registry.md in the name
+    # list does not cover a ledger placed under a custom name.
+    _v = header_record(text, "文書台帳の置き場所")
+    if _v and not _v.startswith("<") and _v not in ("置かない", "既存の仕組み"):
+        ledger_file = pathlib.Path(_v)
+        if not ledger_file.is_absolute():
+            ledger_file = root / ledger_file
 wiring = None
 if agents.is_file():
     text = "\n".join(agents.read_text(errors="replace").splitlines()[:10])
@@ -270,9 +280,7 @@ if agents.is_file():
         unverified.append("document registry unverified (未確認): "
                           "the existing document management is a visual check")
     else:
-        _ledger_path = pathlib.Path(_ledger)
-        if not _ledger_path.is_absolute():
-            _ledger_path = root / _ledger_path
+        _ledger_path = ledger_file
         if not _ledger_path.is_file():
             issues.append(f"document registry not found {_ledger}")
         elif _ledger_path.stat().st_size == 0:
@@ -297,6 +305,14 @@ if agents.is_file():
             if not _seen_header:
                 issues.append("document registry columns missing or wrong "
                               f"{_ledger}")
+            # Unreplaced template wording is judged in every column:
+            # a cell that is exactly the template's wording, or one
+            # whole <...> placeholder. A legitimate value that merely
+            # contains < or > as text (上限 < 10件) is not a template.
+            _template_cells = ("<path>", "<用途>", "<正本／従／対象外>",
+                               "<版・日付・コミット等>",
+                               "<期限なし／日付／条件>", "<可／不可>",
+                               "<path または なし>")
             _seen_locations = set()
             for _cells in _rows:
                 if len(_cells) != len(_cols) or not all(_cells):
@@ -304,17 +320,26 @@ if agents.is_file():
                                   f"{_ledger}: {' | '.join(_cells)}")
                     continue
                 _loc, _purpose, _source, _latest, _retention, _del, _idx = _cells
-                if "<" in _loc or ">" in _loc:
+                if any(c in _template_cells
+                       or re.fullmatch(r"<[^<>]+>", c) for c in _cells):
                     issues.append("document registry row is an unreplaced "
-                                  f"template {_ledger}: {_loc}")
+                                  f"template {_ledger}: {' | '.join(_cells)}")
                     continue
-                _key = _loc.rstrip("/")
-                if _key in _seen_locations:
-                    issues.append(f"document registry duplicate location {_loc}")
-                _seen_locations.add(_key)
                 _loc_path = pathlib.Path(_loc)
                 if not _loc_path.is_absolute():
                     _loc_path = root / _loc_path
+                # Duplicates are judged on the normalized place, not
+                # the raw spelling: trailing slash, ./, doubled
+                # slash, .. segments and an absolute spelling of the
+                # same folder are one location. Resolving also makes
+                # a symlink alias the same place as its target, the
+                # same bridging _same_file uses for recorded files;
+                # the ledger lists places, so two names for one place
+                # are a duplicate row, not two locations.
+                _key = str(_loc_path.resolve())
+                if _key in _seen_locations:
+                    issues.append(f"document registry duplicate location {_loc}")
+                _seen_locations.add(_key)
                 if not _loc_path.exists():
                     issues.append(f"document registry location not found {_loc}")
                 if _source not in ("正本", "従", "対象外"):
@@ -1083,12 +1108,13 @@ for unit_root in [root] + ([memory_dir] if memory_dir is not None
 
 # Personal records must not be tracked, or left unignored, in any git
 # repository covering or nested inside the placed folder, the memory
-# tool folder, the recorded index/todo, or the recorded log location.
+# tool folder, the recorded index/todo/ledger, or the recorded log
+# location.
 # No folder name exempts a record: a personal record kept under
 # templates/ in the placed folder is still a personal record (the
 # kit's own blank forms are not a placed environment). The recorded
-# index file is a personal record
-# whatever its name, and so is any file under the recorded log
+# index and ledger files are personal records whatever their names,
+# and so is any file under the recorded log
 # location. File lists are read NUL-separated: the quoted form git
 # prints for non-ASCII names would not match the patterns below.
 # Secret-shaped text in placed records is reported by location
@@ -1117,6 +1143,7 @@ def _add_git_root(d):
 for start_dir in [root, memory_dir,
                   index_file.parent if index_file else None,
                   todo_path.parent if todo_path else None,
+                  ledger_file.parent if ledger_file else None,
                   log_dir, log_file.parent if log_file else None]:
     if start_dir is None:
         continue
@@ -1146,7 +1173,8 @@ for _scope, _label in ((root, "the placed folder"),
                        (log_dir, "the recorded log location"),
                        (log_file, "the recorded log location"),
                        (index_file, "the recorded memory index"),
-                       (todo_path, "the recorded todo file")):
+                       (todo_path, "the recorded todo file"),
+                       (ledger_file, "the recorded document ledger")):
     if not _covered_by_git(_scope):
         unverified.append("personal record exclusion unverified (未確認): "
                           f"no git repository covers {_label}")
@@ -1183,7 +1211,7 @@ for git_root in git_roots:
     # unrelated projects; their todo.md is not this environment's
     # record. Judge only names under the placed folder, the memory
     # tool folder, or the recorded log location, plus the recorded
-    # index/todo files themselves wherever they sit.
+    # index/todo/ledger files themselves wherever they sit.
     _scope_dirs = [d for d in (root, memory_dir, log_dir)
                    if d is not None]
     def _lexical(path):
@@ -1214,7 +1242,7 @@ for git_root in git_roots:
                 except (ValueError, OSError):
                     continue
         return any(_same_file(name, target_file)
-                   for target_file in (index_file, todo_path, log_file)
+                   for target_file in (index_file, todo_path, log_file, ledger_file)
                    if target_file is not None)
     def is_personal(name):
         if not _in_scope(name):
@@ -1236,7 +1264,7 @@ for git_root in git_roots:
         if personal.search(name) or personal.search(_stripped):
             return True
         if any(_same_file(name, target)
-               for target in (index_file, todo_path, log_file)
+               for target in (index_file, todo_path, log_file, ledger_file)
                if target is not None):
             return True
         if log_dir is not None and log_dir.is_dir() \
@@ -1295,7 +1323,7 @@ def looks_secret(text):
 
 scan_roots = [root] + [d for d in (memory_dir, log_dir)
                        if d is not None and d.is_dir()]
-scan_files = [f for f in (index_file, todo_path, log_file)
+scan_files = [f for f in (index_file, todo_path, log_file, ledger_file)
               if f is not None and f.is_file()]
 for unit in installed_daily.values():
     scan_files.append(unit)
